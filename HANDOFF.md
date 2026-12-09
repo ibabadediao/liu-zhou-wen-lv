@@ -69,6 +69,18 @@ pytest tests/test_compress.py -v
 环境变量：
 - `DASHSCOPE_API_KEY`：必设（ChatTongyi + DashScopeEmbeddings），沿用原项目环境配置即可
 - `AMAP_API_KEY` / `AMAP_PRIVATE_KEY`：可选，不设只影响 IP 定位工具，其余功能正常（高德控制台"Web服务"类型 key + 数字签名私钥）
+- `BOCHA_API_KEY`：可选，联网搜索（`web_search` 工具）的博查密钥，不设则该工具返回"未配置"提示，其余功能不受影响
+
+联网搜索能力（2026-12 新增，`agent/tools/agent_tools.py`）：
+- `search_places(keyword, city="柳州")`：走高德 POI 检索真实地点（景点/餐厅/酒店），返回名称/类型/评分/人均/地址/营业时间/电话。**复用已有高德 key，零额外成本**，已挂到 tour / food / itinerary 三个 Agent。
+- `web_search(query)`：走博查 Web Search API 检索时效性资讯（节庆/政策/新闻），需 `BOCHA_API_KEY`，已挂到 tour / food 两个 Agent。
+
+RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
+- 检索已从「纯向量 top-k」升级为**混合检索**：向量语义召回 + BM25 关键词召回，用 RRF(倒数排名融合) 合并。专有名词（程阳八寨/窑埠古镇）召回明显改善。
+- **零新增依赖**：自实现 BM25 + 中文 bigram 分词，不装 jieba/rank_bm25，不改 requirements/Dockerfile。
+- BM25 索引随 `vector_store.version` 自动重建，知识库增删后立即跟上。
+- 「无命中」判定：向量分 ≥0.12 **或** BM25 强命中(≥6.5) 才放行，两路都弱判空 → 返回兜底话术且不调 LLM。阈值实测标定，见 `hybrid_retriever.py` 注释。
+- 检索评测：`python tests/eval_rag.py --show-fail`（40 条 golden set，对比纯向量与混合检索的 hit@k / recall@k / MRR）。**改切分、改 embedding、改检索参数后务必跑一次**。
 
 可选扩展：4 个政府规划 PDF 想入库，直接拷进 `data\` 重跑 `python rag/vector_store.py`（md5.txt 自动去重）。
 
@@ -80,6 +92,9 @@ pytest tests/test_compress.py -v
 4. **向量库去重**：靠 `md5.txt` 记录已处理文件；若清空/更换 `collection_name` 或改了切分参数想重灌，需删掉 `chroma_db\` 和 `md5.txt` 再跑 ingest。
 5. **意图兜底**：router 结构化输出解析失败时兜底 `tour_qa`（文旅咨询占大头，兜错损失最小）。
 6. **子图流式**：`graph.stream(..., subgraphs=True)` 且 config 必须透传给子 Agent，否则前端看不到思考/工具过程。
+7. **混合检索的两条路职责不同**：向量路负责「语义相关性判定 + 模糊表达」，BM25 路负责「专有名词精确匹配 + 提升排名」。**BM25 分值不可跨 query 比较**（长 query 天然更高，实测「股票市盈率」4.35 高于「文庙」3.13），所以 BM25 绝不能单独用来判空，只能作为向量门禁的补充放行条件。
+8. **RAG 链里不要串调试中间件**：`rag_service.__init_chain` 曾串过 `print_prompt`，导致每次检索把完整提示词（含用户问题）打进 stdout——污染日志、泄露隐私、拖慢首字。已移除，勿再加回。
+9. **改 RAG 相关代码后跑评测**：`python tests/eval_rag.py --show-fail`，确认 hit@k / MRR 不退化。当前基线（40 条）：混合检索 hit@4=100%、MRR=0.969。
 
 ## 五、验收样例（4 条意图各一条）
 
