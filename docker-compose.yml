@@ -1,0 +1,34 @@
+# ============================================================
+#  柳州文旅智能体 · 云端部署（IP 直连，无域名）
+#  用法:  cp .env.example .env && 编辑 .env  →  docker compose up -d --build
+#  访问:  http://<服务器公网IP>:8000
+# ============================================================
+services:
+  web:
+    build: .
+    image: liuzhou-tourism-agent:latest
+    container_name: lz-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+      PORT: "8000"
+    volumes:
+      # 四个必须持久化的路径，落在宿主机目录，重建镜像/容器都不丢
+      - ./data:/app/data            # SQLite(用户/会话/消息) + 上传文件 + JWT密钥
+      - ./chroma_db:/app/chroma_db  # 向量库
+      - ./logs:/app/logs            # 运行日志
+      - ./md5.txt:/app/md5.txt      # 资料去重记录
+    ports:
+      - "8000:8000"                  # 直接暴露，用公网 IP 访问
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

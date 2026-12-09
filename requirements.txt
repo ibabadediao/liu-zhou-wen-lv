@@ -1,20 +1,34 @@
-# 柳州文旅智能体依赖
+# 柳州文旅智能体依赖（完整版，含 Streamlit 调试界面与测试）
 # 安装: pip install -r requirements.txt
-streamlit
-fastapi
-uvicorn[standard]
-python-multipart   # FastAPI UploadFile 需要
-pydantic
-langchain
-langchain-core
-langchain-community
-langchain-chroma
-langchain-text-splitters
-langgraph
-dashscope
-pypdf
-python-docx        # Word 文档 (.docx) 解析
-Pillow             # 图片处理 (可选, 视觉模型直接 base64 也能工作)
-requests
-pyyaml
-pytest
+# 版本按本机已验证通过的组合固定，避免升级后 LangChain 接口变动导致启动失败
+
+# ---- Web 服务 ----
+fastapi==0.116.1
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20      # FastAPI UploadFile 需要
+pydantic>=2.7
+
+# ---- 智能体 / RAG ----
+langchain==1.3.14
+langchain-core==1.5.2
+langchain-community==0.4.1
+langchain-chroma==1.1.0
+langchain-text-splitters==1.1.1
+langchain-openai==1.4.1       # model/factory.py 走 DashScope 的 OpenAI 兼容端点
+langgraph==1.2.10
+dashscope==1.14.1             # DashScopeEmbeddings
+chromadb==1.5.1
+
+# ---- 文档解析 ----
+pypdf==6.21.2
+python-docx==1.2.0
+Pillow==11.3.0
+
+# ---- 其他 ----
+requests==2.32.5
+PyYAML==6.0.3
+PyJWT==2.10.1                 # utils/auth.py 签发/校验登录令牌
+
+# ---- 仅开发调试用（容器部署不装，见 requirements.docker.txt）----
+streamlit==1.62.0
+pytest==9.1.1
