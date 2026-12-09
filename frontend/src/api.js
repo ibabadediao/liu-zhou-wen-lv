@@ -66,6 +66,20 @@ export const userApi = {
   messages: (sessionId) => request(`/admin/sessions/${sessionId}/messages`),
 }
 
+export const statsApi = {
+  get: () => request('/admin/stats'),
+}
+
+export const settingsApi = {
+  get: () => request('/admin/settings'),
+  save: (values) => request('/admin/settings', { method: 'PUT', body: { values } }),
+  savePrompt: (name, content) =>
+    request(`/admin/settings/prompts/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: { content },
+    }),
+}
+
 /**
  * 管理员上传知识库文档(txt/pdf), 后端自动向量化入库
  */

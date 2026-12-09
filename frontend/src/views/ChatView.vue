@@ -2,7 +2,14 @@
   <div class="shell">
     <aside class="sidebar" :class="{ open: sidebarOpen }">
       <div class="side-head">
-        <div class="logo">柳</div>
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="24" height="24" fill="none">
+            <circle cx="32" cy="29" r="5" fill="#e46a8a"/>
+            <path d="M10 50c7-14 12-20 18-20s11 6 18 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
+            <path d="M15 50c6-14 11-20 17-20s11 6 17 20" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+            <path d="M21 50c4-8 8-12 12-12s8 4 12 12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <strong>柳州文旅智能体</strong>
           <span>AI 旅行搭子</span>

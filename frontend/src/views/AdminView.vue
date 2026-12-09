@@ -9,11 +9,13 @@
       </button>
       <div class="top-title">
         <h1>管理后台</h1>
-        <span class="count">{{ tab === 'kb' ? `${documents.length} 个文档` : `${users.length} 个用户` }}</span>
+        <span class="count">{{ headerCount }}</span>
       </div>
       <div class="tabs">
-        <button :class="{ active: tab === 'kb' }" @click="tab = 'kb'">知识库</button>
-        <button :class="{ active: tab === 'users' }" @click="tab = 'users'">用户管理</button>
+        <button :class="{ active: tab === 'kb' }" @click="openTab('kb')">知识库</button>
+        <button :class="{ active: tab === 'users' }" @click="openTab('users')">用户管理</button>
+        <button :class="{ active: tab === 'stats' }" @click="openTab('stats')">数据看板</button>
+        <button :class="{ active: tab === 'settings' }" @click="openTab('settings')">系统配置</button>
       </div>
     </header>
 
@@ -113,7 +115,7 @@
       </section>
       </template>
 
-      <template v-else>
+      <template v-else-if="tab === 'users'">
         <section class="upload-card">
           <div class="upload-head">
             <div>
@@ -187,6 +189,138 @@
           </ul>
         </section>
       </template>
+
+      <template v-else-if="tab === 'stats'">
+        <section class="list-card">
+          <div class="list-head">
+            <div>
+              <h2>运营概览</h2>
+              <span class="hint">仅统计有归属用户的会话与消息，不含本地调试数据</span>
+            </div>
+            <button class="batch-btn" :disabled="statsLoading" @click="loadStats">
+              <span v-if="!statsLoading">刷新</span>
+              <span v-else class="mini-spinner dark"></span>
+            </button>
+          </div>
+
+          <div v-if="statsLoading && !stats" class="empty">加载中…</div>
+
+          <template v-else-if="stats">
+            <div class="stat-grid">
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.users.total }}</span>
+                <span class="stat-label">用户总数</span>
+                <span class="stat-sub">管理员 {{ stats.users.admins }} 人</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.chat.active_users }}</span>
+                <span class="stat-label">活跃用户</span>
+                <span class="stat-sub">有过会话的用户</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.chat.total_sessions }}</span>
+                <span class="stat-label">会话总数</span>
+                <span class="stat-sub">全部历史累计</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.chat.total_messages }}</span>
+                <span class="stat-label">消息总数</span>
+                <span class="stat-sub">含用户与 AI 消息</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.kb.documents }}</span>
+                <span class="stat-label">知识库文档</span>
+                <span class="stat-sub">已入库 {{ stats.kb.ingested }} 篇</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ stats.kb.chunks }}</span>
+                <span class="stat-label">文本块总数</span>
+                <span class="stat-sub" :class="{ warn: stats.kb.pending > 0 }">
+                  {{ stats.kb.pending > 0 ? `${stats.kb.pending} 篇未入库` : '全部已入库' }}
+                </span>
+              </div>
+            </div>
+
+            <div class="chart-head">
+              <h3>近 7 天</h3>
+              <div class="legend">
+                <span class="legend-item"><i class="dot msg"></i>消息</span>
+                <span class="legend-item"><i class="dot ses"></i>会话</span>
+              </div>
+            </div>
+            <div class="chart">
+              <div v-for="d in stats.chat.daily" :key="d.date" class="bar-col">
+                <div class="bar-pair">
+                  <div
+                    class="bar msg"
+                    :style="{ height: barHeight(d.messages) }"
+                    :title="`${d.date} 消息 ${d.messages}`"
+                  ></div>
+                  <div
+                    class="bar ses"
+                    :style="{ height: barHeight(d.sessions) }"
+                    :title="`${d.date} 会话 ${d.sessions}`"
+                  ></div>
+                </div>
+                <span class="bar-date">{{ d.date.slice(5) }}</span>
+              </div>
+            </div>
+          </template>
+        </section>
+      </template>
+
+      <template v-else>
+        <section class="list-card">
+          <div class="list-head">
+            <div>
+              <h2>基本参数</h2>
+              <span class="hint">{{ settings ? settings.restart_hint : '远程配置' }}</span>
+            </div>
+            <button class="batch-btn" :disabled="settingsSaving || !settingFields.length" @click="saveSettings">
+              <span v-if="!settingsSaving">保存</span>
+              <span v-else class="mini-spinner dark"></span>
+            </button>
+          </div>
+
+          <div v-if="settingsLoading" class="empty">加载中…</div>
+          <div v-else class="setting-list">
+            <label v-for="f in settingFields" :key="f.key" class="setting-row">
+              <span class="setting-label">
+                {{ f.label }}
+                <span class="setting-key">{{ f.key }}<template v-if="!f.hot"> · 需重启</template></span>
+              </span>
+              <input
+                v-model="f.value"
+                :type="f.type === 'int' ? 'number' : 'text'"
+                :min="f.min"
+                :max="f.max"
+                class="setting-input"
+              />
+            </label>
+          </div>
+        </section>
+
+        <section class="list-card">
+          <div class="list-head">
+            <div>
+              <h2>提示词</h2>
+              <span class="hint">修改后需重启后端生效</span>
+            </div>
+            <div class="prompt-actions">
+              <select v-model="activePromptName" class="type-select" @change="syncPromptDraft">
+                <option v-for="p in prompts" :key="p.name" :value="p.name">{{ p.label }}</option>
+              </select>
+              <button class="batch-btn" :disabled="promptSaving || !activePromptName" @click="savePrompt">
+                <span v-if="!promptSaving">保存</span>
+                <span v-else class="mini-spinner dark"></span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="settingsLoading" class="empty">加载中…</div>
+          <textarea v-else v-model="promptDraft" class="prompt-area" rows="13"></textarea>
+        </section>
+      </template>
     </main>
 
     <transition name="fade">
@@ -243,7 +377,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { authApi, kbApi, uploadKbDocument, userApi } from '../api'
+import { authApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
 
 const router = useRouter()
 
@@ -276,6 +410,43 @@ const sessionsLoading = ref(false)
 const activeSession = ref(null)
 const messages = ref([])
 const messagesLoading = ref(false)
+
+// 数据看板
+const stats = ref(null)
+const statsLoading = ref(false)
+
+// 系统配置
+const settings = ref(null)
+const settingFields = ref([])
+const settingsLoading = ref(false)
+const settingsSaving = ref(false)
+const prompts = ref([])
+const activePromptName = ref('')
+const promptDraft = ref('')
+const promptSaving = ref(false)
+
+const headerCount = computed(() => {
+  if (tab.value === 'kb') return `${documents.value.length} 个文档`
+  if (tab.value === 'users') return `${users.value.length} 个用户`
+  if (tab.value === 'stats') return '运营概览'
+  return '系统配置'
+})
+
+// 图表按两种指标的最大值归一, 保证柱高可比
+const chartMax = computed(() => {
+  if (!stats.value) return 1
+  return Math.max(1, ...stats.value.chat.daily.map((d) => Math.max(d.messages, d.sessions)))
+})
+
+function barHeight(value) {
+  return `${Math.max(2, Math.round((value / chartMax.value) * 100))}%`
+}
+
+function openTab(name) {
+  tab.value = name
+  if (name === 'stats' && !stats.value) loadStats()
+  if (name === 'settings' && !settings.value) loadSettings()
+}
 
 // 未入库文档数量: 决定「批量入库」按钮是否可用
 const pendingCount = computed(() => documents.value.filter((d) => !d.ingested).length)
@@ -533,6 +704,74 @@ async function openSession(s) {
     showToast(e.message || '加载消息失败')
   } finally {
     messagesLoading.value = false
+  }
+}
+
+async function loadStats() {
+  statsLoading.value = true
+  try {
+    stats.value = await statsApi.get()
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '加载统计失败')
+  } finally {
+    statsLoading.value = false
+  }
+}
+
+async function loadSettings() {
+  settingsLoading.value = true
+  try {
+    const data = await settingsApi.get()
+    settings.value = data.config
+    settingFields.value = data.config.fields
+    prompts.value = data.prompts
+    if (!activePromptName.value && data.prompts.length > 0) {
+      activePromptName.value = data.prompts[0].name
+      promptDraft.value = data.prompts[0].content
+    }
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '加载配置失败')
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+function syncPromptDraft() {
+  const p = prompts.value.find((x) => x.name === activePromptName.value)
+  promptDraft.value = p ? p.content : ''
+}
+
+async function saveSettings() {
+  const values = {}
+  settingFields.value.forEach((f) => {
+    values[f.key] = f.value
+  })
+  settingsSaving.value = true
+  try {
+    const res = await settingsApi.save(values)
+    showToast(res.restart_required ? '已保存，重启后端后生效' : '已保存并立即生效')
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '保存失败')
+  } finally {
+    settingsSaving.value = false
+  }
+}
+
+async function savePrompt() {
+  promptSaving.value = true
+  try {
+    await settingsApi.savePrompt(activePromptName.value, promptDraft.value)
+    const p = prompts.value.find((x) => x.name === activePromptName.value)
+    if (p) p.content = promptDraft.value
+    showToast('提示词已保存，重启后端后生效')
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '保存失败')
+  } finally {
+    promptSaving.value = false
   }
 }
 
@@ -844,6 +1083,200 @@ onMounted(() => {
   cursor: pointer;
 }
 
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.setting-list {
+  display: grid;
+  gap: 12px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.setting-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #3b4f49;
+}
+
+.setting-key {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.setting-input {
+  width: 280px;
+  max-width: 55%;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13.5px;
+  background: #fbfdfc;
+  transition: border-color 0.15s ease;
+}
+
+.setting-input:focus {
+  border-color: var(--teal-600);
+  outline: none;
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.prompt-area {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  background: #fbfdfc;
+  resize: vertical;
+  transition: border-color 0.15s ease;
+}
+
+.prompt-area:focus {
+  border-color: var(--teal-600);
+  outline: none;
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfdfc;
+}
+
+.stat-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--teal-800);
+}
+
+.stat-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #3b4f49;
+}
+
+.stat-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stat-sub.warn {
+  color: #b3772f;
+}
+
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 24px 0 10px;
+}
+
+.chart-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.dot.msg {
+  background: var(--teal-700);
+}
+
+.dot.ses {
+  background: #9fd8c9;
+}
+
+.chart {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  height: 190px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bar-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+}
+
+.bar-pair {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.bar {
+  width: 12px;
+  border-radius: 5px 5px 2px 2px;
+  transition: height 0.25s ease;
+}
+
+.bar.msg {
+  background: linear-gradient(180deg, var(--teal-600), var(--teal-700));
+}
+
+.bar.ses {
+  background: #9fd8c9;
+}
+
+.bar-date {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .empty {
   padding: 30px 0;
   text-align: center;
@@ -1148,6 +1581,21 @@ onMounted(() => {
 
   .upload-btn {
     width: 100%;
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .setting-input {
+    width: 100%;
+    max-width: none;
   }
 }
 </style>
