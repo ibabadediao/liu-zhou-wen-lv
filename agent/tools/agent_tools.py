@@ -11,7 +11,9 @@ from utils.logger_handler import logger
 
 rag = RagSummarizeService()
 
-@tool(description="从向量数据库中检索柳州文旅参考资料(景点/美食/路线/交通/文化)")
+@tool(description="从向量数据库中检索柳州文旅参考资料(景点/美食/路线/交通/文化)。"
+                 "query 必须写成脱离上下文也能看懂的完整检索词, 例如「程阳八寨 门票 交通」, "
+                 "不要用「那门票呢」「这个怎么去」这类依赖上下文的简写")
 def rag_summarize(query: str) -> str:
     return rag.rag_summarize(query)
 
@@ -137,7 +139,131 @@ def view_document(filename: str) -> str:
     return content
 
 
+def _poi_type(raw: str) -> str:
+    """高德 type 形如 '餐饮服务;中餐厅;中餐厅', 取最后一段作为可读类型"""
+    parts = [p for p in (raw or "").split(";") if p.strip()]
+    return parts[-1] if parts else ""
+
+
+def _fmt_poi(poi: dict, idx: int) -> str:
+    """把单个高德 POI 格式化成一行紧凑文本, 跳过空字段避免噪音"""
+    biz = poi.get("biz_ext") or {}
+    segments = [f"{idx}. {poi.get('name', '未知地点')}"]
+
+    ptype = _poi_type(poi.get("type", ""))
+    if ptype:
+        segments.append(f"类型:{ptype}")
+
+    rating = str(biz.get("rating") or "").strip()
+    if rating:
+        segments.append(f"评分:{rating}")
+
+    cost = str(biz.get("cost") or "").strip()
+    if cost and cost not in ("0", "0.00"):
+        segments.append(f"人均¥{cost}")
+
+    address = poi.get("address")
+    if isinstance(address, str) and address.strip():
+        segments.append(f"地址:{address.strip()}")
+
+    tel = poi.get("tel")
+    if isinstance(tel, str) and tel.strip():
+        segments.append(f"电话:{tel.strip()}")
+
+    # 营业时间并非所有 POI 都有, 高德字段名为 opentime2 / open_time
+    opentime = biz.get("opentime2") or biz.get("open_time")
+    if isinstance(opentime, str) and opentime.strip():
+        segments.append(f"营业:{opentime.strip()}")
+
+    return " | ".join(segments)
+
+
+@tool(description="搜索柳州(或其他城市)的真实地点, 返回名称、类型、评分、人均消费、地址、营业时间、电话。"
+                 "适合回答'推荐某类餐厅/酒店''某景点在哪''有什么好去处'等需要真实商户与地点信息的问题")
+def search_places(keyword: str, city: str = "柳州") -> str:
+    """
+    按关键词检索高德 POI(地点), 用于获取真实的景点/餐厅/酒店/购物等地点信息
+    :param keyword: 检索关键词, 如 "螺蛳粉"、"窑埠古镇"、"五星级酒店"
+    :param city: 限定城市, 默认柳州
+    :return: 格式化后的地点列表文本
+    """
+    try:
+        resp = _amap_request("/v3/place/text", {
+            "keywords": keyword,
+            "city": city,
+            "citylimit": "true",     # 只返回该城市内的地点, 避免搜到外地的同名商户
+            "offset": "8",           # 每页 8 条, 够用且不撑爆上下文
+            "page": "1",
+            "extensions": "all",     # 取详细信息(含评分、人均、电话、营业时间)
+        })
+        pois = resp.get("pois") or []
+        if not pois:
+            return f"未在{city}找到与「{keyword}」相关的地点"
+
+        total = resp.get("count", len(pois))
+        lines = [f"在{city}搜索「{keyword}」共 {total} 个结果, 以下为相关度最高的 {len(pois)} 个:"]
+        for i, poi in enumerate(pois, 1):
+            lines.append(_fmt_poi(poi, i))
+        return "\n".join(lines)
+    except Exception as e:
+        logger.warning(f"[search_places]搜索{keyword}失败: {e}")
+        return f"搜索「{keyword}」失败, 请稍后重试"
+
+
+# 联网搜索密钥: 优先环境变量, 未配置时工具直接返回提示而非报错
+BOCHA_SEARCH_URL = "https://api.bochaai.com/v1/web-search"
+
+
+@tool(description="联网搜索实时公开信息(旅游攻略、节庆活动、门票政策、交通公告、新闻资讯等), "
+                 "返回标题、摘要与来源链接。适合知识库没有的最新或时效性信息; 查具体商户/地点请改用 search_places")
+def web_search(query: str) -> str:
+    """
+    调用博查(Bocha)搜索 API 获取网页结果
+    :param query: 搜索词
+    :return: 格式化后的搜索结果文本(标题 + 摘要 + 链接)
+    """
+    api_key = os.getenv("BOCHA_API_KEY", "").strip()
+    if not api_key:
+        return "未配置联网搜索密钥(BOCHA_API_KEY), 暂时无法联网搜索, 请基于已有资料回答或告知用户稍后再试"
+
+    try:
+        resp = requests.post(
+            BOCHA_SEARCH_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"query": query, "summary": True, "count": 5, "freshness": "noLimit"},
+            timeout=15,
+        )
+        data = resp.json()
+        if data.get("code") != 200:
+            msg = data.get("msg") or data.get("message") or "未知错误"
+            logger.warning(f"[web_search]接口返回异常: {msg}")
+            return f"联网搜索失败: {msg}"
+
+        pages = (((data.get("data") or {}).get("webPages") or {}).get("value")) or []
+        if not pages:
+            return f"未搜索到与「{query}」相关的网页结果"
+
+        lines = [f"联网搜索「{query}」结果:"]
+        for i, page in enumerate(pages[:5], 1):
+            title = (page.get("name") or "无标题").strip()
+            snippet = (page.get("summary") or page.get("snippet") or "").strip()
+            url = (page.get("url") or "").strip()
+            # 摘要过长时截断, 控制上下文占用
+            if len(snippet) > 300:
+                snippet = snippet[:300] + "..."
+            lines.append(f"{i}. {title}\n   {snippet}\n   来源: {url}")
+        return "\n".join(lines)
+    except Exception as e:
+        logger.warning(f"[web_search]搜索{query}失败: {e}")
+        return "联网搜索失败, 请稍后重试"
+
+
 if __name__ == "__main__":
     print(get_current_date.invoke({}))
     print(get_weather.invoke({"city": "柳州"}))
     print(get_user_location.invoke({}))
+    print(search_places.invoke({"keyword": "螺蛳粉", "city": "柳州"}))
+    print(web_search.invoke({"query": "柳州 2026 水上狂欢节 时间"}))

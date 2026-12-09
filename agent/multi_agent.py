@@ -12,7 +12,8 @@ from utils.logger_handler import logger
 from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
                                  load_itinerary_prompt, load_chitchat_prompt, load_router_prompt)
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location,
-                                      get_current_date, list_documents, view_document)
+                                      get_current_date, list_documents, view_document,
+                                      search_places, web_search)
 from agent.tools.middleware import monitor_tool, log_before_model
 
 # 携带的上下文记忆条数: 只取最近N条历史消息, 防止上下文过长
@@ -76,21 +77,21 @@ _DOC_TOOLS = [list_documents, view_document]   # 所有子 Agent 共享的文档
 tour_agent = create_agent(
     model=chat_model,
     system_prompt=load_tour_prompt(),
-    tools=[rag_summarize, get_weather, get_user_location] + _DOC_TOOLS,
+    tools=[rag_summarize, get_weather, get_user_location, search_places, web_search] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
 food_agent = create_agent(
     model=chat_model,
     system_prompt=load_food_prompt(),
-    tools=[rag_summarize, get_user_location] + _DOC_TOOLS,
+    tools=[rag_summarize, get_user_location, search_places, web_search] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
 itinerary_agent = create_agent(
     model=chat_model,
     system_prompt=load_itinerary_prompt(),
-    tools=[rag_summarize, get_current_date, get_weather, get_user_location] + _DOC_TOOLS,
+    tools=[rag_summarize, get_current_date, get_weather, get_user_location, search_places] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
@@ -221,9 +222,9 @@ class MultiAgentService:
         :param history: 当前会话的历史消息列表, 格式 [{"role": "user"/"assistant", "content": xxx}, ...]
         :param file_context: 用户上传文件解析后的文本内容, 会作为额外上下文拼进 user message
         :return: (kind, text) 二元组流
-                 kind="answer"   最终回答正文
+                 kind="answer"   最终回答正文(逐 token)
                  kind="thinking" 思考过程(模型前置规划 / 工具返回)
-                 kind="demote"  修正帧: 之前误作为回答发出的文本其实是思考, 前端需收回
+                 kind="demote"   修正帧: 之前误作为回答发出的文本其实是思考, 前端需收回
         """
         # 把文件上下文拼进当前 user message, 让模型在回答时能看到
         if file_context:
@@ -242,9 +243,15 @@ class MultiAgentService:
 
         # stream_mode="messages": 逐 token 透传子Agent内部模型的生成片段
         # subgraphs=True: 否则子Agent整个节点跑完才有一次输出
-        current_id = None      # 当前模型消息ID, 用于识别"换了一条消息"
-        answer_buf: list[str] = []   # 当前消息已作为"回答"发出的文本
-        thinking = False       # 当前消息是否已判定为"思考"(即会发起工具调用)
+        #
+        # 归类策略(逐 token 直发 + demote 修正):
+        # ReAct 智能体里, 模型调用工具前会先输出一段"规划思考", 与 tool_call 在同一条 AI 消息中,
+        # 而文本 token 一定先于 tool_call token 到达 —— 因此逐 token 阶段无法预判"这段文字最终是不是思考"。
+        # 为保留"回答逐字打字机"体验, 文本先按 answer 直发; 一旦同一条消息内出现 tool_call 信号,
+        # 就补发 demote 帧, 让前端把这段文字从回答区收回到思考区。
+        current_id = None            # 当前模型消息ID, 用于识别"换了一条消息"
+        answer_buf: list[str] = []   # 当前消息已作为"回答"发出的文本(供 demote 收回用)
+        thinking = False             # 当前消息是否已判定为"思考"(即发起了工具调用)
 
         for ns, (chunk, _metadata) in self.graph.stream(
             {"messages": messages}, stream_mode="messages", subgraphs=True
@@ -297,5 +304,5 @@ if __name__ == '__main__':
     for question in ["柳州有哪些必去的景点", "推荐几家正宗的螺蛳粉店", "帮我规划一个柳州两日游", "今天天气怎么样"]:
         print(f"\n{'=' * 20} 用户: {question} {'=' * 20}")
         for kind, chunk in service.execute_stream(question):
-            tag = {"answer": "回答", "thinking": "思考", "demote": "收回"}[kind]
+            tag = {"answer": "回答", "thinking": "思考", "demote": "收回"}.get(kind, kind)
             print(f"[{tag}] {chunk}", end="", flush=True)
