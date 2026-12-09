@@ -27,11 +27,13 @@ from utils.chat_history import (
     delete_user_sessions,
     get_messages,
     get_session,
+    get_stats,
     list_sessions,
 )
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
 from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
+from utils import settings_manager
 
 app = FastAPI(title="柳州文旅智能体", description="景点咨询 / 美食推荐 / 行程规划 多智能体服务")
 
@@ -86,6 +88,14 @@ class ResetPasswordRequest(BaseModel):
 
 class SetAdminRequest(BaseModel):
     is_admin: bool
+
+
+class SettingsUpdateRequest(BaseModel):
+    values: dict[str, str | int]
+
+
+class PromptUpdateRequest(BaseModel):
+    content: str
 
 
 def _sse(event: str, data: dict) -> str:
@@ -491,6 +501,61 @@ def admin_session_messages(session_id: int, user: dict = Depends(auth.require_ad
     if not session:
         raise HTTPException(status_code=404, detail="会话不存在")
     return {"session": session, "messages": get_messages(session_id)}
+
+
+# ============ 运营数据看板 (仅管理员) ============
+
+@app.get("/admin/stats")
+def admin_stats(user: dict = Depends(auth.require_admin)):
+    """汇总用户/会话/知识库的运营指标与近 7 天趋势"""
+    users = auth.list_users()
+    docs = kb_manager.list_documents()
+    chat = get_stats(days=7)
+
+    return {
+        "users": {
+            "total": len(users),
+            "admins": sum(1 for u in users if u["is_admin"]),
+        },
+        "chat": chat,
+        "kb": {
+            "documents": len(docs),
+            "ingested": sum(1 for d in docs if d["ingested"]),
+            "pending": sum(1 for d in docs if not d["ingested"]),
+            "chunks": sum(d["chunks"] for d in docs),
+        },
+    }
+
+
+# ============ 配置在线管理 (仅管理员) ============
+
+@app.get("/admin/settings")
+def admin_get_settings(user: dict = Depends(auth.require_admin)):
+    """读取可在线修改的配置项与提示词"""
+    return {
+        "config": settings_manager.get_settings(),
+        "prompts": settings_manager.list_prompts(),
+    }
+
+
+@app.put("/admin/settings")
+def admin_save_settings(req: SettingsUpdateRequest, user: dict = Depends(auth.require_admin)):
+    """保存配置项, 返回是否需要重启后端"""
+    try:
+        return settings_manager.save_settings(req.values)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/admin/settings/prompts/{name}")
+def admin_save_prompt(name: str, req: PromptUpdateRequest, user: dict = Depends(auth.require_admin)):
+    """保存单个提示词文件"""
+    try:
+        return settings_manager.save_prompt(name, req.content)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="提示词不存在")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 # ============ 前端静态资源(构建产物存在时同源托管) ============

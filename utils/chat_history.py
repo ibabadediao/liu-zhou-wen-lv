@@ -5,7 +5,7 @@
 """
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from utils.config_handler import agent_config
 from utils.path_tool import get_abs_path
@@ -21,10 +21,14 @@ DB_PATH = get_abs_path(agent_config.get("chat_db_path", "data/chat_history.db"))
 def _connect() -> sqlite3.Connection:
     """
     创建数据库连接, 每次操作独立连接, 避免 Streamlit 多线程共享连接的问题
-    :return: sqlite3 连接对象
+    同时开启 WAL 模式 + busy_timeout, 缓解多用户并发写时的 database is locked
     """
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row   # 查询结果可以用列名访问
+    conn.execute("PRAGMA journal_mode=WAL")        # 读写不互斥, 提升并发
+    conn.execute("PRAGMA busy_timeout=5000")       # 锁等待 5s, 而非立即报错
+    conn.execute("PRAGMA synchronous=NORMAL")      # WAL 下兼顾性能与安全
+    conn.execute("PRAGMA foreign_keys=ON")         # 会话删除时级联删除消息
     return conn
 
 
@@ -217,6 +221,57 @@ def delete_session(session_id: int):
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         logger.info(f"[chat_history]会话{session_id}已删除")
+    finally:
+        conn.close()
+
+
+def get_stats(days: int = 7) -> dict:
+    """
+    统计运营数据: 会话/消息总量, 活跃用户数, 近 N 天每日新增会话与消息
+    仅统计有归属用户的数据(无主调试会话不计入)
+    """
+    conn = _connect()
+    try:
+        owned = "user_id IS NOT NULL"
+        total_sessions = conn.execute(f"SELECT COUNT(*) FROM sessions WHERE {owned}").fetchone()[0]
+        active_users = conn.execute(f"SELECT COUNT(DISTINCT user_id) FROM sessions WHERE {owned}").fetchone()[0]
+        total_messages = conn.execute(
+            f"SELECT COUNT(*) FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE {owned})"
+        ).fetchone()[0]
+
+        since_date = (datetime.now() - timedelta(days=days - 1)).date()
+        since = since_date.strftime("%Y-%m-%d")
+
+        session_rows = conn.execute(
+            f"SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM sessions "
+            f"WHERE {owned} AND substr(created_at, 1, 10) >= ? GROUP BY d",
+            (since,),
+        ).fetchall()
+        message_rows = conn.execute(
+            f"SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM messages "
+            f"WHERE session_id IN (SELECT id FROM sessions WHERE {owned}) "
+            f"AND substr(created_at, 1, 10) >= ? GROUP BY d",
+            (since,),
+        ).fetchall()
+
+        session_map = {row["d"]: row["c"] for row in session_rows}
+        message_map = {row["d"]: row["c"] for row in message_rows}
+
+        daily = []
+        for i in range(days):
+            day = (since_date + timedelta(days=i)).strftime("%Y-%m-%d")
+            daily.append({
+                "date": day,
+                "sessions": session_map.get(day, 0),
+                "messages": message_map.get(day, 0),
+            })
+
+        return {
+            "total_sessions": total_sessions,
+            "total_messages": total_messages,
+            "active_users": active_users,
+            "daily": daily,
+        }
     finally:
         conn.close()
 
