@@ -1,6 +1,6 @@
 collection_name: liuzhou_tourism
 persist_directory: chroma_db
-k: 4   # 在向量检索时匹配的向量数量
+k: 4  # 在向量检索时匹配的向量数量
 data_path: data   # 数据目录，用于存储原始文本数据
 md5_hex_store: md5.txt   #用于存储已处理的文本的md5值，避免重复处理
 allow_knowledge_file_type: ["txt","pdf"]   # 允许处理的文本文件类型

@@ -14,6 +14,9 @@ from utils.logger_handler import logger
 #创建向量存储服务类
 class VectorStoreService:
     def __init__(self):
+        # 向量库变更版本号: 每次增/删向量块自增,
+        # 供 RAG 检索结果缓存判断是否失效(知识库变了旧缓存自动作废)
+        self._version = 0
         # 初始化向量存储
         self.vector_store = Chroma(
 
@@ -32,6 +35,11 @@ class VectorStoreService:
     def get_retriever(self):
             return self.vector_store.as_retriever(search_kwargs={'k': chroma_config["k"]})
 
+    @property
+    def version(self) -> int:
+        """向量库变更版本号, RAG 用它与缓存快照比对判断是否需失效"""
+        return self._version
+
     # ============ 知识库管理: 单文件入库 / 删除 / 查询 ============
 
     def _file_documents(self, path: str) -> list[Document]:
@@ -44,6 +52,17 @@ class VectorStoreService:
 
     def _md5_path(self) -> str:
         return get_abs_path(chroma_config["md5_hex_store"])
+
+    def _dedup_key(self, path: str) -> str:
+        """
+        去重标识 = 内容md5 + 文件名, 二者任一不同都视为不同文档:
+        - 同名不同内容: 文件名同但内容md5不同 → 能重新入库(改文件后重新生效)
+        - 同内容不同名: 内容md5同但文件名不同 → 也能入库(不再被误判已存在)
+        """
+        md5_hex = get_file_md5_hex(path)
+        if not md5_hex:
+            return ""
+        return f"{md5_hex}|{os.path.basename(path)}"
 
     def _md5_exists(self, md5_hex: str) -> bool:
         md5_path = self._md5_path()
@@ -70,15 +89,57 @@ class VectorStoreService:
                 if line.strip() != md5_hex:
                     f.write(line)
 
+    def _migrate_legacy_dedup(self):
+        """
+        兼容旧格式: 历史 md5.txt 只存了纯内容 md5(无文件名),
+        新逻辑改用 内容md5|文件名 联合去重。首次调用时把旧记录升级:
+        遍历 data 目录, 对每个文件用「纯内容 md5」反查旧记录, 命中则改写为「md5|文件名」。
+        仅执行一次, 避免存量已入库文件被误判为未入库而重复灌向量。
+        """
+        md5_path = self._md5_path()
+        if not os.path.exists(md5_path):
+            return
+
+        with open(md5_path, "r", encoding="utf-8") as f:
+            legacy = [line.strip() for line in f if line.strip()]
+
+        if not legacy or any("|" in line for line in legacy):
+            # 无旧记录, 或已经是新格式, 无需迁移
+            return
+
+        data_dir = get_abs_path(chroma_config["data_path"])
+        allowed = tuple(chroma_config["allow_knowledge_file_type"])
+        upgraded = set()
+        if os.path.isdir(data_dir):
+            for name in os.listdir(data_dir):
+                full = os.path.join(data_dir, name)
+                if not os.path.isfile(full) or not name.endswith(allowed):
+                    continue
+                content_md5 = get_file_md5_hex(full)
+                if content_md5 and content_md5 in legacy:
+                    upgraded.add(f"{content_md5}|{name}")
+
+        # 无法反查文件名的旧记录原样保留(它们对应的文件可能已删除, 保留纯md5无害)
+        for line in legacy:
+            if line not in {u.split("|", 1)[0] for u in upgraded}:
+                upgraded.add(line)
+
+        with open(md5_path, "w", encoding="utf-8") as f:
+            for item in sorted(upgraded):
+                f.write(item + "\n")
+        logger.info(f"[知识库管理]md5.txt 已从旧格式迁移到 内容md5|文件名 格式, 共 {len(upgraded)} 条")
+
     def is_ingested(self, path: str) -> bool:
-        """判断文件是否已入库(依据 md5.txt 去重清单)"""
-        md5_hex = get_file_md5_hex(path)
-        return bool(md5_hex) and self._md5_exists(md5_hex)
+        """判断文件是否已入库(依据 md5.txt 去重清单, 按 内容md5+文件名 联合判定)"""
+        self._migrate_legacy_dedup()
+        key = self._dedup_key(path)
+        return bool(key) and self._md5_exists(key)
 
     def add_file(self, path: str) -> int:
         """切分并向量化单个知识库文件, 返回写入的文本块数(已入库/空内容返回0)"""
-        md5_hex = get_file_md5_hex(path)
-        if not md5_hex or self._md5_exists(md5_hex):
+        self._migrate_legacy_dedup()
+        key = self._dedup_key(path)
+        if not key or self._md5_exists(key):
             return 0
 
         documents = self._file_documents(path)
@@ -90,22 +151,28 @@ class VectorStoreService:
             return 0
 
         self.vector_store.add_documents(chunks)
-        self._md5_add(md5_hex)
+        self._version += 1
+        self._md5_add(key)
         logger.info(f"[知识库管理]文件{path}已入库, 共{len(chunks)}个文本块")
         return len(chunks)
 
     def delete_file(self, path: str):
         """按 source 元数据删除该文件全部向量块, 并清理 md5 去重记录"""
-        md5_hex = get_file_md5_hex(path)
+        self._migrate_legacy_dedup()
+        key = self._dedup_key(path)
         try:
             ids = self.vector_store.get(where={"source": path}).get("ids", [])
             if ids:
                 self.vector_store.delete(ids=ids)
+                self._version += 1
                 logger.info(f"[知识库管理]文件{path}已删除 {len(ids)} 个向量块")
         except Exception as e:
             logger.error(f"[知识库管理]删除向量失败 {path}: {e}")
-        if md5_hex:
-            self._md5_remove(md5_hex)
+        if key:
+            self._md5_remove(key)
+            # 兜底: 同时清理可能残留的旧格式纯内容 md5 记录
+            content_md5 = key.split("|", 1)[0]
+            self._md5_remove(content_md5)
 
     def reingest_file(self, path: str) -> int:
         """重新入库: 先清掉该文件已有向量与 md5 记录, 再重新切分入库"""
@@ -177,10 +244,10 @@ class VectorStoreService:
             # 2.遍历所有允许的文件路径
             for path in allowed_files_path:
 
-                # 2.1获取文件的md5值
-                md5_hex = get_file_md5_hex(path)
-                # 2.2 检查md5是否已经处理过
-                if check_md5_hex(md5_hex):
+                # 2.1获取文件的去重标识(内容md5 + 文件名)
+                dedup_key = self._dedup_key(path)
+                # 2.2 检查是否已经处理过
+                if dedup_key and check_md5_hex(dedup_key):
                     logger.info(f"[加载知识库]文件{path}已存在知识库，跳过")   # 文件已处理，跳过
                     continue # 跳过文件，继续处理下一个文件
 
@@ -202,9 +269,10 @@ class VectorStoreService:
 
                     # 2.将分割后的文本块转换为向量并存入向量数据库
                     self.vector_store.add_documents(spliter_documents)
+                    self._version += 1
 
-                    # 3.记录这个已经处理好文件md5值，避免下次重复加载
-                    save_md5_hex(md5_hex)
+                    # 3.记录这个已经处理好文件的去重标识，避免下次重复加载
+                    save_md5_hex(dedup_key)
 
                     logger.info(f"[加载知识库]文件{path}已成功加载到知识库，共{len(spliter_documents)}个文本块")
 
