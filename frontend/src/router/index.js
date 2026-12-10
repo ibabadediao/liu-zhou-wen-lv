@@ -3,6 +3,7 @@ import { loadMe } from '../store/auth'
 import LoginView from '../views/LoginView.vue'
 import ChatView from '../views/ChatView.vue'
 import AdminView from '../views/AdminView.vue'
+import ShareView from '../views/ShareView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -25,6 +26,12 @@ const router = createRouter({
       name: 'admin',
       component: AdminView,
       meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      // 行程分享页: 免登录, 凭服务端随机令牌访问
+      path: '/share/:token',
+      name: 'share',
+      component: ShareView,
     },
     { path: '/:pathMatch(.*)*', redirect: '/chat' },
   ],

@@ -98,7 +98,11 @@
               <summary>思考过程<span v-if="m.streaming && !m.content" class="thinking-live"> · 思考中…</span></summary>
               <div class="process-body">{{ m.process }}</div>
             </details>
-            <div class="bubble">
+            <!-- 只有行程卡片、没有正文时不渲染空气泡 -->
+            <div
+              v-if="m.role === 'user' || m.content || (m.uploadedFiles && m.uploadedFiles.length) || m.streaming"
+              class="bubble"
+            >
               <!-- 用户上传的文件列表 -->
               <div v-if="m.uploadedFiles && m.uploadedFiles.length" class="msg-files">
                 <div
@@ -128,6 +132,7 @@
               <p v-else class="plain">{{ m.content }}</p>
               <span v-if="m.streaming" class="caret"></span>
             </div>
+            <ItineraryCard v-if="m.itinerary" :itinerary="m.itinerary" />
           </div>
         </div>
       </section>
@@ -202,6 +207,7 @@ import { useRouter } from 'vue-router'
 import { sessionApi, streamChat, uploadFile } from '../api'
 import { auth, logout } from '../store/auth'
 import { renderMarkdown } from '../utils/markdown'
+import ItineraryCard from '../components/ItineraryCard.vue'
 
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']
 
@@ -444,6 +450,10 @@ async function send(text) {
             target.content = (target.content || '') + data.text
             raw += data.text
           }
+          scrollToBottom()
+        } else if (event === 'itinerary') {
+          // 结构化行程卡片: 后端已落库并生成分享令牌, 直接挂到当前消息上渲染
+          target.itinerary = data
           scrollToBottom()
         } else if (event === 'error') {
           showToast(data.message || '智能体执行出错')

@@ -1,9 +1,12 @@
 import hashlib
 import os
 from datetime import datetime
+from typing import Literal
 
 import requests
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+
 from rag.rag_service import RagSummarizeService
 from utils.config_handler import agent_config
 from utils.file_reader import list_project_documents, read_project_document
@@ -259,6 +262,66 @@ def web_search(query: str) -> str:
     except Exception as e:
         logger.warning(f"[web_search]搜索{query}失败: {e}")
         return "联网搜索失败, 请稍后重试"
+
+
+# ============ 行程结构化输出 ============
+# 工具返回值以此标记开头, 上层(execute_stream)据此识别并把行程数据作为独立事件下发,
+# 而不是当成"工具返回"塞进思考过程
+ITINERARY_MARK = "__ITINERARY__"
+
+
+class ItineraryItem(BaseModel):
+    """行程中的一个时段安排"""
+    time: str = Field(description='开始时间, 如 "08:30" 或 "上午"')
+    title: str = Field(description="地点或事项名称, 如 '龙潭公园'")
+    kind: Literal["景点", "美食", "交通", "住宿", "体验", "其他"] = Field(
+        default="景点", description="安排类型")
+    duration: str = Field(default="", description="预计停留时长, 如 '2小时'")
+    transport: str = Field(default="", description="到下一站的交通方式与耗时, 如 '打车 15 分钟'")
+    note: str = Field(default="", description="门票、预约、注意事项等, 尽量简短")
+    cost: str = Field(default="", description="本项花费, 如 '人均 20 元'")
+
+
+class ItineraryDay(BaseModel):
+    """一天行程"""
+    day: int = Field(description="第几天, 从 1 开始")
+    date: str = Field(default="", description="具体日期, 如 '2026-12-12'; 用户未指定时留空")
+    theme: str = Field(default="", description="当天主题, 如 '市区经典线'")
+    items: list[ItineraryItem] = Field(description="按时间顺序排列的当天安排")
+
+
+class ItineraryDraft(BaseModel):
+    """一份完整行程"""
+    title: str = Field(description="行程标题, 如 '柳州两日游'")
+    days: list[ItineraryDay] = Field(description="按天数顺序排列")
+    tips: str = Field(default="", description="实用贴士: 住宿区域、总花费预估、天气提醒、备选方案")
+
+
+@tool(args_schema=ItineraryDraft,
+      description="把已经规划好的行程输出为结构化行程卡片, 供用户在界面上查看、导出 PDF 和分享。"
+                  "只要形成了完整行程方案(一日或多日), 必须在回答末尾调用本工具一次, 把每天的时段安排按结构填好; "
+                  "纯咨询、闲聊或尚未形成完整行程时不要调用")
+def emit_itinerary(title: str, days: list, tips: str = "") -> str:
+    """
+    把行程整理成结构化数据返回给上层渲染成卡片
+    :return: 以 ITINERARY_MARK 开头 + JSON, 由 execute_stream 解析后作为独立事件下发
+    """
+    import json as _json
+
+    # args_schema 校验后的元素可能是 BaseModel 也可能是 dict, 统一转成纯字典
+    normalized = []
+    for day in days or []:
+        d = day.model_dump() if hasattr(day, "model_dump") else dict(day)
+        d["items"] = [
+            it.model_dump() if hasattr(it, "model_dump") else dict(it)
+            for it in (d.get("items") or [])
+        ]
+        normalized.append(d)
+
+    payload = {"title": title, "days": normalized, "tips": tips or ""}
+    logger.info(f"[emit_itinerary]生成行程卡片: {title}, {len(normalized)} 天")
+    # 返回给模型的只是回执, 真正的数据在上层被截取
+    return f"{ITINERARY_MARK}{_json.dumps(payload, ensure_ascii=False)}"
 
 
 if __name__ == "__main__":

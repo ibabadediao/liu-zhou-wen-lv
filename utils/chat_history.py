@@ -77,6 +77,32 @@ def _init_db():
             if "process" not in msg_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN process TEXT")
                 logger.info("[chat_history]messages 表已迁移: 新增 process 列")
+
+            # 行程卡片: 结构与对话正文分离存储, 前端按卡片渲染, 并支持导出与分享
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS itineraries (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id  INTEGER,
+                    user_id     INTEGER,
+                    title       TEXT NOT NULL,
+                    days_json   TEXT NOT NULL,
+                    tips        TEXT,
+                    share_token TEXT UNIQUE,
+                    created_at  TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_itineraries_session ON itineraries(session_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_itineraries_token ON itineraries(share_token)"
+            )
+
+            # 旧库迁移: 消息表增加 itinerary_id, 让助手消息直接关联它产出的行程卡片
+            if "itinerary_id" not in msg_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")
+                logger.info("[chat_history]messages 表已迁移: 新增 itinerary_id 列")
     finally:
         conn.close()
 
@@ -146,6 +172,7 @@ def get_session(session_id: int) -> dict | None:
 def get_messages(session_id: int) -> list[dict]:
     """
     查询指定会话的全部消息, 按写入顺序返回
+    助手消息若产出过行程卡片, 一并把行程数据带出(前端可直接渲染, 无需二次请求)
     :param session_id: 会话ID
     :return: 消息列表 [{"role": "user"|"assistant", "content": xxx, "uploadedFiles": [...], ...}, ...]
     """
@@ -153,7 +180,15 @@ def get_messages(session_id: int) -> list[dict]:
     conn = _connect()
     try:
         rows = conn.execute(
-            "SELECT role, content, files_json, process FROM messages WHERE session_id = ? ORDER BY id",
+            """
+            SELECT m.role, m.content, m.files_json, m.process, m.itinerary_id,
+                   i.title AS it_title, i.days_json, i.tips AS it_tips,
+                   i.share_token, i.created_at AS it_created
+            FROM messages m
+            LEFT JOIN itineraries i ON i.id = m.itinerary_id
+            WHERE m.session_id = ?
+            ORDER BY m.id
+            """,
             (session_id,)
         ).fetchall()
         result = []
@@ -166,13 +201,99 @@ def get_messages(session_id: int) -> list[dict]:
                     pass
             if row["process"]:
                 msg["process"] = row["process"]
+            if row["itinerary_id"] and row["days_json"]:
+                msg["itinerary"] = _row_to_itinerary(row)
             result.append(msg)
         return result
     finally:
         conn.close()
 
 
-def add_message(session_id: int, role: str, content: str, files_json: str | None = None, process: str | None = None):
+def _row_to_itinerary(row: sqlite3.Row) -> dict:
+    """把联表查询的一行组装成前端可直接渲染的行程对象"""
+    import json as _json
+    try:
+        days = _json.loads(row["days_json"] or "[]")
+    except Exception:
+        days = []
+    return {
+        "id": row["itinerary_id"],
+        "title": row["it_title"],
+        "days": days,
+        "tips": row["it_tips"] or "",
+        "shareToken": row["share_token"],
+        "createdAt": row["it_created"],
+    }
+
+
+def save_itinerary(session_id: int | None, user_id: int | None, title: str,
+                   days: list, tips: str = "") -> dict:
+    """
+    保存一份结构化行程, 并生成不可枚举的分享令牌
+    :return: {"id": 行程ID, "share_token": 分享令牌}
+    """
+    import json as _json
+    import secrets
+
+    token = secrets.token_urlsafe(12)
+    conn = _connect()
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO itineraries(session_id, user_id, title, days_json, tips, share_token, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, user_id, title,
+                 _json.dumps(days, ensure_ascii=False), tips, token, _now())
+            )
+        return {"id": cursor.lastrowid, "share_token": token}
+    finally:
+        conn.close()
+
+
+def get_itinerary(itinerary_id: int) -> dict | None:
+    """按 ID 查询行程(用于卡片详情/导出)"""
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id, session_id, user_id, title, days_json, tips, share_token, created_at "
+            "FROM itineraries WHERE id = ?",
+            (itinerary_id,)
+        ).fetchone()
+        if not row:
+            return None
+        import json as _json
+        try:
+            days = _json.loads(row["days_json"] or "[]")
+        except Exception:
+            days = []
+        return {
+            "id": row["id"],
+            "sessionId": row["session_id"],
+            "userId": row["user_id"],
+            "title": row["title"],
+            "days": days,
+            "tips": row["tips"] or "",
+            "shareToken": row["share_token"],
+            "createdAt": row["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def get_itinerary_by_token(token: str) -> dict | None:
+    """按分享令牌查询行程, 供免登录分享页使用"""
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id FROM itineraries WHERE share_token = ?", (token,)
+        ).fetchone()
+        return get_itinerary(row["id"]) if row else None
+    finally:
+        conn.close()
+
+
+def add_message(session_id: int, role: str, content: str, files_json: str | None = None,
+                process: str | None = None, itinerary_id: int | None = None):
     """
     向指定会话追加一条消息, 同时刷新会话的更新时间;
     若会话还是默认标题且写入的是用户消息, 则自动用消息内容生成会话标题
@@ -181,13 +302,15 @@ def add_message(session_id: int, role: str, content: str, files_json: str | None
     :param content: 消息内容
     :param files_json: 上传文件元信息的 JSON 字符串(仅用户消息可能有)
     :param process: 思考过程文本(仅助手消息可能有, 前端折叠展示)
+    :param itinerary_id: 该消息产出的行程卡片ID(仅助手消息可能有)
     """
     conn = _connect()
     try:
         with conn:
             conn.execute(
-                "INSERT INTO messages(session_id, role, content, files_json, process, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (session_id, role, content, files_json, process, _now())
+                "INSERT INTO messages(session_id, role, content, files_json, process, itinerary_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, role, content, files_json, process, itinerary_id, _now())
             )
 
             # 首条用户消息自动生成会话标题

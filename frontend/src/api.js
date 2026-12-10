@@ -70,6 +70,13 @@ export const statsApi = {
   get: () => request('/admin/stats'),
 }
 
+export const itineraryApi = {
+  // 本人行程详情(需登录)
+  get: (id) => request(`/itineraries/${id}`),
+  // 分享页: 凭令牌免登录访问
+  share: (token) => request(`/share/itinerary/${encodeURIComponent(token)}`),
+}
+
 export const settingsApi = {
   get: () => request('/admin/settings'),
   save: (values) => request('/admin/settings', { method: 'PUT', body: { values } }),

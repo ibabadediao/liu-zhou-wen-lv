@@ -13,7 +13,7 @@ from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
                                  load_itinerary_prompt, load_chitchat_prompt, load_router_prompt)
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location,
                                       get_current_date, list_documents, view_document,
-                                      search_places, web_search)
+                                      search_places, web_search, emit_itinerary, ITINERARY_MARK)
 from agent.tools.middleware import monitor_tool, log_before_model
 
 # 携带的上下文记忆条数: 只取最近N条历史消息, 防止上下文过长
@@ -91,7 +91,8 @@ food_agent = create_agent(
 itinerary_agent = create_agent(
     model=chat_model,
     system_prompt=load_itinerary_prompt(),
-    tools=[rag_summarize, get_current_date, get_weather, get_user_location, search_places] + _DOC_TOOLS,
+    tools=[rag_summarize, get_current_date, get_weather, get_user_location,
+           search_places, emit_itinerary] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
@@ -266,6 +267,11 @@ class MultiAgentService:
                 thinking = False
                 answer_buf = []
                 text = _extract_text(chunk.content)
+                # 行程卡片工具: 交出结构化数据, 由上层落库并作为独立事件下发,
+                # 既不进思考区也不进回答正文
+                if text.startswith(ITINERARY_MARK):
+                    yield ("itinerary", text[len(ITINERARY_MARK):])
+                    continue
                 if text:
                     yield ("thinking", f"\n【工具返回】{text}\n")
                 continue

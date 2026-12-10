@@ -25,10 +25,13 @@ from utils.chat_history import (
     create_session,
     delete_session,
     delete_user_sessions,
+    get_itinerary,
+    get_itinerary_by_token,
     get_messages,
     get_session,
     get_stats,
     list_sessions,
+    save_itinerary,
 )
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
 from utils.logger_handler import logger
@@ -285,6 +288,7 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
 
         process_parts: list[str] = []   # 思考过程(前置规划 + 工具返回), 折叠展示
         answer_parts: list[str] = []    # 最终回答正文
+        itinerary_id = None             # 本轮产出的行程卡片ID(若有)
         try:
             stream = service.execute_stream(query, history, file_context=file_context)
             for kind, text in stream:
@@ -294,6 +298,26 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
                     # 修正帧: 该文本先前误发进回答区, 现收回思考过程
                     process_parts.append(text)
                     answer_parts = []
+                elif kind == "itinerary":
+                    # 行程卡片: 结构已由工具 schema 校验, 这里落库并生成分享令牌,
+                    # 以独立事件下发, 不计入回答正文
+                    try:
+                        data = json.loads(text)
+                        saved = save_itinerary(
+                            session_id, user["id"],
+                            data.get("title") or "行程方案",
+                            data.get("days") or [],
+                            data.get("tips") or "",
+                        )
+                        itinerary_id = saved["id"]
+                        yield _sse("itinerary", {
+                            "id": saved["id"],
+                            "shareToken": saved["share_token"],
+                            **data,
+                        })
+                    except Exception as e:
+                        logger.error(f"[chat]行程卡片保存失败, 降级为纯文本: {e}")
+                    continue
                 else:
                     answer_parts.append(text)
                 yield _sse("chunk", {"text": text, "kind": kind})
@@ -302,8 +326,9 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
             logger.error(f"[chat]对话执行中断: {e}", exc_info=True)
             partial = "".join(answer_parts).strip()
             process_text = "".join(process_parts).strip()
-            if partial:
-                add_message(session_id, "assistant", partial, process=process_text)
+            if partial or itinerary_id:
+                add_message(session_id, "assistant", partial, process=process_text,
+                            itinerary_id=itinerary_id)
                 yield _sse("end", {"answer": partial, "process": process_text})
             else:
                 yield _sse("end", {"answer": "", "process": process_text})
@@ -313,8 +338,10 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         # 逐token流式下最终回答由 answer 片段拼接而成, 落库供下轮作为历史
         answer = "".join(answer_parts).strip()
         process_text = "".join(process_parts).strip()
-        if answer:
-            add_message(session_id, "assistant", answer, process=process_text)
+        # 只有卡片没有文字时也要落库, 否则刷新后卡片会丢失
+        if answer or itinerary_id:
+            add_message(session_id, "assistant", answer, process=process_text,
+                        itinerary_id=itinerary_id)
         yield _sse("end", {"answer": answer, "process": process_text})
 
     return StreamingResponse(
@@ -344,6 +371,35 @@ def remove_session(session_id: int, user: dict = Depends(auth.get_current_user))
     delete_session(session_id)
     summary_caches.pop(session_id, None)
     return {"deleted": session_id}
+
+
+# ============ 行程卡片接口 ============
+
+@app.get("/itineraries/{itinerary_id}")
+def get_itinerary_detail(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
+    """行程详情(仅限本人); 不存在或非本人统一返回 404, 避免探测他人行程"""
+    item = get_itinerary(itinerary_id)
+    if not item or item["userId"] != user["id"]:
+        raise HTTPException(status_code=404, detail="行程不存在")
+    return item
+
+
+@app.get("/share/itinerary/{token}")
+def share_itinerary(token: str):
+    """
+    免登录访问分享的行程: 令牌由服务端随机生成、不可枚举,
+    拿到链接即可查看, 便于游客把行程发给同行旅伴
+    """
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    # 分享页只需展示所需字段, 不暴露归属用户等内部信息
+    return {
+        "title": item["title"],
+        "days": item["days"],
+        "tips": item["tips"],
+        "createdAt": item["createdAt"],
+    }
 
 
 # ============ 上传文件访问接口 (同源托管) ============
