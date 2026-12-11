@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-const BACKEND = 'http://localhost:8000'
+// 后端地址, 默认 8000; 后端换端口调试时用 VITE_BACKEND=http://127.0.0.1:8011 npm run dev 覆盖
+const BACKEND = process.env.VITE_BACKEND || 'http://localhost:8000'
 
 /**
  * 只代理 XHR/fetch, 不代理浏览器的页面导航。
@@ -31,6 +32,10 @@ export default defineConfig({
       '/health': BACKEND,
       '/admin': { target: BACKEND, bypass: htmlBypass },
       '/files': BACKEND,
+      // 行程卡片详情与编辑(GET/PATCH /itineraries/{id})
+      '/itineraries': BACKEND,
+      // 分享页: 页面路由 /share/{token} 交给 Vite, 接口 /share/itinerary/{token} 走后端
+      '/share': { target: BACKEND, bypass: htmlBypass },
     },
   },
 })
