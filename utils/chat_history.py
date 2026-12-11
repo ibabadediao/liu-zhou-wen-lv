@@ -103,6 +103,12 @@ def _init_db():
             if "itinerary_id" not in msg_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")
                 logger.info("[chat_history]messages 表已迁移: 新增 itinerary_id 列")
+
+            # 旧库迁移: 行程表增加 updated_at, 用于区分"模型生成"与"用户改过"的版本
+            it_columns = [row["name"] for row in conn.execute("PRAGMA table_info(itineraries)")]
+            if "updated_at" not in it_columns:
+                conn.execute("ALTER TABLE itineraries ADD COLUMN updated_at TEXT")
+                logger.info("[chat_history]itineraries 表已迁移: 新增 updated_at 列")
     finally:
         conn.close()
 
@@ -183,7 +189,7 @@ def get_messages(session_id: int) -> list[dict]:
             """
             SELECT m.role, m.content, m.files_json, m.process, m.itinerary_id,
                    i.title AS it_title, i.days_json, i.tips AS it_tips,
-                   i.share_token, i.created_at AS it_created
+                   i.share_token, i.created_at AS it_created, i.updated_at AS it_updated
             FROM messages m
             LEFT JOIN itineraries i ON i.id = m.itinerary_id
             WHERE m.session_id = ?
@@ -223,6 +229,7 @@ def _row_to_itinerary(row: sqlite3.Row) -> dict:
         "tips": row["it_tips"] or "",
         "shareToken": row["share_token"],
         "createdAt": row["it_created"],
+        "updatedAt": row["it_updated"],
     }
 
 
@@ -236,16 +243,62 @@ def save_itinerary(session_id: int | None, user_id: int | None, title: str,
     import secrets
 
     token = secrets.token_urlsafe(12)
+    now = _now()
     conn = _connect()
     try:
         with conn:
             cursor = conn.execute(
-                "INSERT INTO itineraries(session_id, user_id, title, days_json, tips, share_token, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO itineraries(session_id, user_id, title, days_json, tips, "
+                "share_token, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, user_id, title,
-                 _json.dumps(days, ensure_ascii=False), tips, token, _now())
+                 _json.dumps(days, ensure_ascii=False), tips, token, now, now)
             )
         return {"id": cursor.lastrowid, "share_token": token}
+    finally:
+        conn.close()
+
+
+def update_itinerary(itinerary_id: int, user_id: int, *,
+                     title: str | None = None,
+                     days: list | None = None,
+                     tips: str | None = None) -> dict | None:
+    """
+    用户手工修改行程(改标题/调整顺序/增删安排/改贴士)。
+    只允许改自己的行程; 不属于该用户时返回 None, 由上层转 404, 避免探测他人行程。
+    分享令牌保持不变, 已发出的分享链接继续有效。
+    :return: 更新后的行程, 或 None(不存在/无权限)
+    """
+    import json as _json
+
+    fields: list[str] = []
+    values: list = []
+    if title is not None:
+        fields.append("title = ?")
+        values.append(title)
+    if days is not None:
+        fields.append("days_json = ?")
+        values.append(_json.dumps(days, ensure_ascii=False))
+    if tips is not None:
+        fields.append("tips = ?")
+        values.append(tips)
+    if not fields:
+        return None
+
+    fields.append("updated_at = ?")
+    values.append(_now())
+    values.extend([itinerary_id, user_id])
+
+    conn = _connect()
+    try:
+        with conn:
+            cursor = conn.execute(
+                f"UPDATE itineraries SET {', '.join(fields)} WHERE id = ? AND user_id = ?",
+                values
+            )
+        if cursor.rowcount == 0:
+            return None
+        return get_itinerary(itinerary_id)
     finally:
         conn.close()
 
@@ -255,8 +308,8 @@ def get_itinerary(itinerary_id: int) -> dict | None:
     conn = _connect()
     try:
         row = conn.execute(
-            "SELECT id, session_id, user_id, title, days_json, tips, share_token, created_at "
-            "FROM itineraries WHERE id = ?",
+            "SELECT id, session_id, user_id, title, days_json, tips, share_token, "
+            "created_at, updated_at FROM itineraries WHERE id = ?",
             (itinerary_id,)
         ).fetchone()
         if not row:
@@ -275,6 +328,7 @@ def get_itinerary(itinerary_id: int) -> dict | None:
             "tips": row["tips"] or "",
             "shareToken": row["share_token"],
             "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
         }
     finally:
         conn.close()

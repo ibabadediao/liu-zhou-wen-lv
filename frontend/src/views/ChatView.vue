@@ -132,7 +132,12 @@
               <p v-else class="plain">{{ m.content }}</p>
               <span v-if="m.streaming" class="caret"></span>
             </div>
-            <ItineraryCard v-if="m.itinerary" :itinerary="m.itinerary" />
+            <ItineraryCard
+              v-if="m.itinerary"
+              :itinerary="m.itinerary"
+              editable
+              @updated="(data) => (m.itinerary = data)"
+            />
           </div>
         </div>
       </section>

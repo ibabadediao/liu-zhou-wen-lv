@@ -2,59 +2,179 @@
   <div class="it-card">
     <div class="it-head">
       <div class="it-head-main">
-        <h3 class="it-title">{{ itinerary.title }}</h3>
-        <p class="it-sub">{{ dayCount }} 天 · {{ itemCount }} 项安排</p>
+        <input
+          v-if="editing"
+          v-model="draft.title"
+          class="e-title-main"
+          maxlength="120"
+          placeholder="行程标题"
+        />
+        <h3 v-else class="it-title">{{ view.title }}</h3>
+        <p class="it-sub">
+          {{ dayCount }} 天 · {{ itemCount }} 项安排
+          <span v-if="edited" class="it-edited">· 已编辑</span>
+        </p>
       </div>
-      <span class="it-tag">行程卡片</span>
+      <div class="it-head-side">
+        <button v-if="editable && !editing" class="it-mini" type="button" @click="startEdit">
+          编辑
+        </button>
+        <span class="it-tag">行程卡片</span>
+      </div>
     </div>
 
-    <div v-for="(d, di) in itinerary.days" :key="d.day" class="it-day">
+    <div v-for="(d, di) in view.days" :key="di" class="it-day">
       <div class="it-day-head">
         <span class="it-day-no">Day {{ d.day }}</span>
-        <span v-if="d.theme" class="it-day-theme">{{ d.theme }}</span>
-        <span class="it-day-date">{{ dateLabel(dayDates[di]) }}</span>
+        <template v-if="editing">
+          <input
+            v-model="d.theme"
+            class="e-day-theme"
+            maxlength="60"
+            placeholder="这一天的主线，如：山水 + 夜市"
+          />
+          <input v-model="d.date" class="e-day-date" type="date" />
+          <button
+            class="e-day-del"
+            type="button"
+            :disabled="view.days.length <= 1"
+            @click="removeDay(di)"
+          >
+            删除这天
+          </button>
+        </template>
+        <template v-else>
+          <span v-if="d.theme" class="it-day-theme">{{ d.theme }}</span>
+          <span class="it-day-date">{{ dateLabel(dayDates[di]) }}</span>
+        </template>
       </div>
+
       <ul class="it-list">
-        <li v-for="(it, idx) in d.items" :key="idx" class="it-item">
-          <span class="it-time">{{ it.time || '—' }}</span>
-          <span class="it-kind" :class="'k-' + kindClass(it.kind)">{{ it.kind || '安排' }}</span>
-          <div class="it-main">
-            <span class="it-name">{{ it.title }}</span>
-            <span v-if="detailOf(it)" class="it-detail">{{ detailOf(it) }}</span>
-          </div>
+        <li
+          v-for="(it, idx) in d.items"
+          :key="idx"
+          class="it-item"
+          :class="{ 'is-edit': editing }"
+        >
+          <template v-if="!editing">
+            <span class="it-time">{{ it.time || '—' }}</span>
+            <span class="it-kind" :class="'k-' + kindClass(it.kind)">{{ it.kind || '安排' }}</span>
+            <div class="it-main">
+              <span class="it-name">{{ it.title }}</span>
+              <span v-if="detailOf(it)" class="it-detail">{{ detailOf(it) }}</span>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="e-row">
+              <input v-model="it.time" class="e-time" maxlength="20" placeholder="09:00" />
+              <input
+                v-model="it.kind"
+                class="e-kind"
+                list="it-kind-options"
+                maxlength="12"
+                placeholder="类型"
+              />
+              <input v-model="it.title" class="e-name" maxlength="200" placeholder="安排内容" />
+              <div class="e-ops">
+                <button
+                  type="button"
+                  title="上移"
+                  :disabled="idx === 0"
+                  @click="moveItem(di, idx, -1)"
+                >↑</button>
+                <button
+                  type="button"
+                  title="下移"
+                  :disabled="idx === d.items.length - 1"
+                  @click="moveItem(di, idx, 1)"
+                >↓</button>
+                <button type="button" class="danger" title="删除这一项" @click="removeItem(di, idx)">
+                  ✕
+                </button>
+              </div>
+            </div>
+            <button type="button" class="e-toggle" @click="toggle(di, idx)">
+              {{ isOpen(di, idx) ? '收起细节' : '时长 / 交通 / 备注' }}
+            </button>
+            <div v-if="isOpen(di, idx)" class="e-detail">
+              <div class="e-row">
+                <input v-model="it.duration" class="e-half" maxlength="40" placeholder="时长 如 1.5小时" />
+                <input v-model="it.cost" class="e-half" maxlength="40" placeholder="费用 如 人均30元" />
+              </div>
+              <input v-model="it.transport" class="e-full" maxlength="200" placeholder="交通方式" />
+              <textarea
+                v-model="it.note"
+                class="e-note"
+                rows="2"
+                maxlength="1000"
+                placeholder="备注 / 提醒"
+              ></textarea>
+            </div>
+          </template>
         </li>
       </ul>
+
+      <button v-if="editing" type="button" class="it-add" @click="addItem(di)">
+        + 添加一项安排
+      </button>
     </div>
 
-    <div v-if="itinerary.tips" class="it-tips">
+    <button v-if="editing" type="button" class="it-add it-add-day" @click="addDay">
+      + 增加一天
+    </button>
+
+    <div v-if="view.tips || editing" class="it-tips">
       <div class="it-tips-title">实用贴士</div>
-      <p class="it-tips-body">{{ itinerary.tips }}</p>
+      <textarea
+        v-if="editing"
+        v-model="draft.tips"
+        class="e-tips"
+        rows="3"
+        maxlength="4000"
+        placeholder="天气、预约、预算、备选方案…"
+      ></textarea>
+      <p v-else class="it-tips-body">{{ view.tips }}</p>
     </div>
 
     <div class="it-actions">
-      <button class="it-btn" type="button" @click="exportPdf">导出 PDF</button>
-      <button class="it-btn" type="button" @click="exportIcs">加入日历</button>
-      <button v-if="itinerary.shareToken" class="it-btn" type="button" @click="copyShare">
-        复制分享链接
-      </button>
+      <template v-if="editing">
+        <button class="it-btn it-btn-primary" type="button" :disabled="saving" @click="save">
+          {{ saving ? '保存中…' : '保存修改' }}
+        </button>
+        <button class="it-btn" type="button" :disabled="saving" @click="cancel">取消</button>
+        <button class="it-btn" type="button" @click="sortByTime">按时间排序</button>
+        <span v-if="error" class="it-hint it-hint-error">{{ error }}</span>
+        <span v-else-if="dirty" class="it-hint">有未保存的修改</span>
+      </template>
+      <template v-else>
+        <button class="it-btn" type="button" @click="exportPdf">导出 PDF</button>
+        <button class="it-btn" type="button" @click="exportIcs">加入日历</button>
+        <button v-if="view.shareToken" class="it-btn" type="button" @click="copyShare">
+          复制分享链接
+        </button>
+        <span v-if="savedHint" class="it-hint it-hint-ok">已保存</span>
+      </template>
     </div>
+
+    <datalist id="it-kind-options">
+      <option v-for="k in KIND_OPTIONS" :key="k" :value="k" />
+    </datalist>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { itineraryApi } from '../api'
 
 const props = defineProps({
   itinerary: { type: Object, required: true },
+  // 只有本人会话里的卡片可改; 分享页传 false, 保持只读
+  editable: { type: Boolean, default: false },
 })
+const emit = defineEmits(['updated'])
 
-const dayCount = computed(() => props.itinerary.days?.length || 0)
-const itemCount = computed(
-  () => (props.itinerary.days || []).reduce((n, d) => n + (d.items?.length || 0), 0)
-)
-// 卡片与日历共用同一套日期推导, 避免"卡片没日期、日历却排到某天"的错位
-const dayDates = computed(() => resolveDayDates())
-
+const KIND_OPTIONS = ['景点', '美食', '交通', '住宿', '体验']
 const KIND_MAP = {
   景点: 'sight',
   美食: 'food',
@@ -63,14 +183,199 @@ const KIND_MAP = {
   体验: 'exp',
 }
 
+const editing = ref(false)
+const saving = ref(false)
+const draft = ref(null)
+const error = ref('')
+const savedHint = ref(false)
+// 展开细节的项, 键为 "天序-项序"; 用对象而非 Set, 便于整体重置
+const openMap = ref({})
+
+/** 编辑态显示草稿, 只读态直接显示入参, 导出/日历都跟随当前所见 */
+const view = computed(() => (editing.value ? draft.value : props.itinerary))
+
+const dayCount = computed(() => view.value.days?.length || 0)
+const itemCount = computed(
+  () => (view.value.days || []).reduce((n, d) => n + (d.items?.length || 0), 0)
+)
+// 卡片与日历共用同一套日期推导, 避免"卡片没日期、日历却排到某天"的错位
+const dayDates = computed(() => resolveDayDates())
+
+const edited = computed(
+  () => !!props.itinerary.updatedAt && props.itinerary.updatedAt !== props.itinerary.createdAt
+)
+
+// 有未保存改动时提示; 只比对可编辑字段, 避免 updatedAt 变化被误判成脏数据
+const dirty = computed(() => {
+  if (!editing.value) return false
+  return snapshot(draft.value) !== snapshot(props.itinerary)
+})
+
+function snapshot(it) {
+  const data = {
+    title: it?.title || '',
+    tips: it?.tips || '',
+    days: (it?.days || []).map((d) => ({
+      date: d.date || '',
+      theme: d.theme || '',
+      items: (d.items || []).map((x) => [
+        x.time || '', x.title || '', x.kind || '',
+        x.duration || '', x.transport || '', x.note || '', x.cost || '',
+      ]),
+    })),
+  }
+  return JSON.stringify(data)
+}
+
+function buildDraft(it) {
+  return {
+    id: it.id,
+    title: it.title || '',
+    tips: it.tips || '',
+    shareToken: it.shareToken,
+    days: (it.days || []).map((d, i) => ({
+      day: i + 1,
+      date: d.date || '',
+      theme: d.theme || '',
+      items: (d.items || []).map((x) => ({
+        time: x.time || '',
+        title: x.title || '',
+        kind: x.kind || '',
+        duration: x.duration || '',
+        transport: x.transport || '',
+        note: x.note || '',
+        cost: x.cost || '',
+      })),
+    })),
+  }
+}
+
+function startEdit() {
+  draft.value = buildDraft(props.itinerary)
+  openMap.value = {}
+  error.value = ''
+  savedHint.value = false
+  editing.value = true
+}
+
+function cancel() {
+  editing.value = false
+  draft.value = null
+  error.value = ''
+}
+
+// 切换到另一张行程(如翻历史会话)时才重置状态;
+// 保存成功后父组件也会替换数据, 此处不能把"已保存"提示一并清掉
+watch(
+  () => props.itinerary?.id,
+  () => {
+    editing.value = false
+    draft.value = null
+    savedHint.value = false
+    error.value = ''
+  }
+)
+
+function toggle(di, idx) {
+  const key = `${di}-${idx}`
+  openMap.value = { ...openMap.value, [key]: !openMap.value[key] }
+}
+
+function isOpen(di, idx) {
+  return !!openMap.value[`${di}-${idx}`]
+}
+
+function addItem(di) {
+  draft.value.days[di].items.push({
+    time: '', title: '', kind: '景点',
+    duration: '', transport: '', note: '', cost: '',
+  })
+  // 新增项默认展开细节, 省得用户再点一次
+  openMap.value = { ...openMap.value, [`${di}-${draft.value.days[di].items.length - 1}`]: true }
+}
+
+function removeItem(di, idx) {
+  draft.value.days[di].items.splice(idx, 1)
+}
+
+function moveItem(di, idx, delta) {
+  const items = draft.value.days[di].items
+  const target = idx + delta
+  if (target < 0 || target >= items.length) return
+  const [moved] = items.splice(idx, 1)
+  items.splice(target, 0, moved)
+}
+
+function addDay() {
+  const days = draft.value.days
+  days.push({ day: days.length + 1, date: '', theme: '', items: [] })
+}
+
+function removeDay(di) {
+  if (draft.value.days.length <= 1) return
+  draft.value.days.splice(di, 1)
+  draft.value.days.forEach((d, i) => { d.day = i + 1 })
+}
+
+function sortByTime() {
+  const key = (it) => {
+    const hm = parseHM(it.time)
+    return hm ? hm[0] * 60 + hm[1] : 24 * 60 + 1
+  }
+  draft.value.days.forEach((d) => {
+    // 无时间的项排到最后, 且保持相对顺序
+    d.items = d.items
+      .map((it, i) => ({ it, i }))
+      .sort((a, b) => key(a.it) - key(b.it) || a.i - b.i)
+      .map((x) => x.it)
+  })
+}
+
+async function save() {
+  if (saving.value) return
+  if (!draft.value.id) {
+    error.value = '这份行程还没保存到云端，无法修改'
+    return
+  }
+  if (!draft.value.days.some((d) => d.items.length)) {
+    error.value = '至少要保留一项安排'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  try {
+    const saved = await itineraryApi.update(draft.value.id, {
+      title: draft.value.title,
+      days: draft.value.days,
+      tips: draft.value.tips,
+    })
+    editing.value = false
+    draft.value = null
+    savedHint.value = true
+    emit('updated', saved)
+  } catch (e) {
+    if (e.status === 401) {
+      error.value = '登录已过期，请重新登录后再保存'
+    } else {
+      error.value = e.message || '保存失败，请稍后重试'
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
 function kindClass(kind) {
   return KIND_MAP[kind] || 'other'
 }
 
 function detailOf(item) {
   // cost 为 "0" 时多半是免费, 与 note 里的"免费"重复, 跳过
-  const cost = item.cost && String(item.cost).trim() !== '0' ? item.cost : ''
-  return [item.duration, item.transport, item.note, cost].filter(Boolean).join(' · ')
+  const cost = item.cost && String(item.cost).trim() !== '0' ? String(item.cost).trim() : ''
+  const note = String(item.note || '').trim()
+  const parts = [item.duration, item.transport, note]
+  // note 里已经写明费用时不再追加, 否则会出现"…免费 · 免费"这种重复
+  if (cost && !note.includes(cost)) parts.push(cost)
+  return parts.filter(Boolean).join(' · ')
 }
 
 function pad(n) {
@@ -101,7 +406,7 @@ function parseDurationSeconds(text) {
  * 整天都没日期时从今天起算, 这样"加入日历"不会把所有事项堆到同一天
  */
 function resolveDayDates() {
-  const days = props.itinerary.days || []
+  const days = view.value.days || []
   const parsed = days.map((d) => {
     const p = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec((d.date || '').trim())
     return p ? new Date(Number(p[1]), Number(p[2]) - 1, Number(p[3])) : null
@@ -155,14 +460,14 @@ function buildIcs() {
   const dates = resolveDayDates()
   let seq = 0
 
-  ;(props.itinerary.days || []).forEach((day, di) => {
+  ;(view.value.days || []).forEach((day, di) => {
     const date = dates[di]
     ;(day.items || []).forEach((item) => {
       seq += 1
       const hm = parseHM(item.time)
       const desc = detailOf(item)
       lines.push('BEGIN:VEVENT')
-      lines.push(`UID:itinerary-${props.itinerary.id || 'local'}-${seq}@liuzhou`)
+      lines.push(`UID:itinerary-${view.value.id || 'local'}-${seq}@liuzhou`)
       lines.push(`DTSTAMP:${stamp}`)
       if (hm) {
         const start = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hm[0], hm[1])
@@ -201,7 +506,7 @@ function download(filename, content, mime) {
 }
 
 function safeFileName() {
-  return (props.itinerary.title || '柳州行程').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)
+  return (view.value.title || '柳州行程').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)
 }
 
 function exportIcs() {
@@ -210,7 +515,7 @@ function exportIcs() {
 }
 
 function buildPrintableHtml() {
-  const rows = (props.itinerary.days || [])
+  const rows = (view.value.days || [])
     .map((day, di) => {
       const items = (day.items || [])
         .map(
@@ -234,15 +539,15 @@ function buildPrintableHtml() {
     })
     .join('')
 
-  const tips = props.itinerary.tips
-    ? `<section class="tips"><h3>实用贴士</h3><p>${escapeHtml(props.itinerary.tips)}</p></section>`
+  const tips = view.value.tips
+    ? `<section class="tips"><h3>实用贴士</h3><p>${escapeHtml(view.value.tips)}</p></section>`
     : ''
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtml(props.itinerary.title || '柳州行程')}</title>
+<title>${escapeHtml(view.value.title || '柳州行程')}</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; color: #14211e; margin: 28px 32px; }
@@ -263,7 +568,7 @@ function buildPrintableHtml() {
 </style>
 </head>
 <body>
-  <h1>${escapeHtml(props.itinerary.title || '柳州行程')}</h1>
+  <h1>${escapeHtml(view.value.title || '柳州行程')}</h1>
   <p class="sub">共 ${dayCount.value} 天 · ${itemCount.value} 项安排 · 由柳州文旅智能体生成</p>
   ${rows}
   ${tips}
@@ -296,7 +601,7 @@ function exportPdf() {
 }
 
 async function copyShare() {
-  const url = `${window.location.origin}/share/${props.itinerary.shareToken}`
+  const url = `${window.location.origin}/share/${view.value.shareToken}`
   try {
     await navigator.clipboard.writeText(url)
     alert('分享链接已复制，可直接发给同行旅伴')
@@ -326,6 +631,18 @@ async function copyShare() {
   border-bottom: 1px solid var(--line);
 }
 
+.it-head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.it-head-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .it-title {
   font-size: 15px;
   font-weight: 600;
@@ -340,6 +657,10 @@ async function copyShare() {
   color: var(--muted);
 }
 
+.it-edited {
+  color: var(--teal-700);
+}
+
 .it-tag {
   flex-shrink: 0;
   font-size: 11px;
@@ -348,6 +669,21 @@ async function copyShare() {
   border-radius: 999px;
   padding: 3px 9px;
   white-space: nowrap;
+}
+
+.it-mini {
+  font-size: 11px;
+  color: var(--teal-700);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.it-mini:hover {
+  background: var(--teal-100);
+  border-color: #cfe6df;
 }
 
 .it-day {
@@ -397,6 +733,11 @@ async function copyShare() {
   gap: 9px;
   padding: 7px 0;
   border-bottom: 1px dashed #eef3f1;
+}
+
+.it-item.is-edit {
+  display: block;
+  padding: 9px 0;
 }
 
 .it-item:last-child {
@@ -471,6 +812,188 @@ async function copyShare() {
   line-height: 1.5;
 }
 
+/* ---------- 编辑态 ---------- */
+.it-card input,
+.it-card textarea {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  background: #fff;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.it-card input:focus,
+.it-card textarea:focus {
+  border-color: var(--teal-500, #2fa88f);
+  box-shadow: 0 0 0 2px rgba(47, 168, 143, 0.12);
+}
+
+.e-title-main {
+  width: 100%;
+  font-size: 14px !important;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.e-day-theme {
+  flex: 1;
+  min-width: 140px;
+}
+
+.e-day-date {
+  width: 132px;
+}
+
+.e-day-del {
+  font-size: 11px;
+  color: #b2536a;
+  background: #fff;
+  border: 1px solid #f2dbe1;
+  border-radius: 7px;
+  padding: 4px 9px;
+}
+
+.e-day-del:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.e-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.e-time {
+  width: 62px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.e-kind {
+  width: 64px;
+  flex-shrink: 0;
+}
+
+.e-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.e-ops {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.e-ops button {
+  width: 24px;
+  height: 26px;
+  font-size: 12px;
+  color: var(--muted);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  line-height: 1;
+}
+
+.e-ops button:hover:not(:disabled) {
+  color: var(--teal-700);
+  background: var(--teal-100);
+}
+
+.e-ops button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.e-ops button.danger:hover {
+  color: #b2536a;
+  background: #fdeef1;
+  border-color: #f2dbe1;
+}
+
+.e-toggle {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--teal-700);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.e-toggle:hover {
+  text-decoration: underline;
+}
+
+.e-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  background: #f8fbfa;
+  border-radius: 8px;
+}
+
+.e-full,
+.e-note {
+  width: 100%;
+}
+
+.e-note {
+  resize: vertical;
+  line-height: 1.6;
+}
+
+.e-half {
+  flex: 1;
+  min-width: 0;
+}
+
+.it-add {
+  display: block;
+  width: 100%;
+  margin: 6px 0 10px;
+  padding: 7px;
+  font-size: 12px;
+  color: var(--teal-700);
+  background: #f7faf9;
+  border: 1px dashed #cfe6df;
+  border-radius: 8px;
+}
+
+.it-add:hover {
+  background: var(--teal-100);
+}
+
+.it-add-day {
+  margin: 2px 16px 10px;
+  width: calc(100% - 32px);
+  padding: 8px;
+  color: var(--teal-700);
+  background: none;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.it-add-day:hover {
+  background: var(--teal-100);
+}
+
+.e-tips {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.7;
+  background: #fff;
+}
+
 .it-tips {
   margin: 10px 16px 0;
   padding: 10px 12px;
@@ -495,6 +1018,7 @@ async function copyShare() {
 
 .it-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   padding: 12px 16px 14px;
   flex-wrap: wrap;
@@ -510,8 +1034,37 @@ async function copyShare() {
   transition: background 0.15s, border-color 0.15s;
 }
 
-.it-btn:hover {
+.it-btn:hover:not(:disabled) {
   background: var(--teal-100);
   border-color: #cfe6df;
+}
+
+.it-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.it-btn-primary {
+  color: #fff;
+  background: var(--teal-700);
+  border-color: var(--teal-700);
+}
+
+.it-btn-primary:hover:not(:disabled) {
+  background: var(--teal-900);
+  border-color: var(--teal-900);
+}
+
+.it-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.it-hint-ok {
+  color: var(--teal-700);
+}
+
+.it-hint-error {
+  color: #b2536a;
 }
 </style>

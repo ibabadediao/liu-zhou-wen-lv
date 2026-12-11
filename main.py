@@ -32,8 +32,14 @@ from utils.chat_history import (
     get_stats,
     list_sessions,
     save_itinerary,
+    update_itinerary,
 )
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
+from utils.itinerary_schema import (
+    ItineraryValidationError,
+    clean_text,
+    normalize_days,
+)
 from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
 from utils import settings_manager
@@ -99,6 +105,13 @@ class SettingsUpdateRequest(BaseModel):
 
 class PromptUpdateRequest(BaseModel):
     content: str
+
+
+class ItineraryUpdateRequest(BaseModel):
+    """用户手工编辑行程卡片时提交的字段, 只传需要改的部分"""
+    title: str | None = Field(default=None, max_length=120)
+    days: list[dict] | None = None
+    tips: str | None = Field(default=None, max_length=4000)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -382,6 +395,37 @@ def get_itinerary_detail(itinerary_id: int, user: dict = Depends(auth.get_curren
     if not item or item["userId"] != user["id"]:
         raise HTTPException(status_code=404, detail="行程不存在")
     return item
+
+
+@app.patch("/itineraries/{itinerary_id}")
+def update_itinerary_detail(itinerary_id: int, payload: ItineraryUpdateRequest,
+                            user: dict = Depends(auth.get_current_user)):
+    """
+    保存用户对行程卡片的修改(改标题/调顺序/增删安排/改贴士)。
+    只允许改自己的行程, 不存在与非本人统一 404; 分享令牌不变, 已发出的链接继续有效。
+    """
+    if payload.title is None and payload.days is None and payload.tips is None:
+        raise HTTPException(status_code=400, detail="没有需要更新的内容")
+
+    title = None
+    if payload.title is not None:
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="行程标题不能为空")
+
+    days = None
+    if payload.days is not None:
+        try:
+            days = normalize_days(payload.days)
+        except ItineraryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    tips = clean_text(payload.tips, 4000) if payload.tips is not None else None
+
+    updated = update_itinerary(itinerary_id, user["id"],
+                               title=title, days=days, tips=tips)
+    if not updated:
+        raise HTTPException(status_code=404, detail="行程不存在")
+    return updated
 
 
 @app.get("/share/itinerary/{token}")

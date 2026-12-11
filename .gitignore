@@ -38,6 +38,9 @@ deploy/lz-image-*.tar.gz
 # 前端
 frontend/node_modules/
 
+# 临时截图（UI 自检用，不入库）
+.screenshots/
+
 # 工具生成物（WorkBuddy 工作区数据、应用卡片）
 .workbuddy/
 *.genie

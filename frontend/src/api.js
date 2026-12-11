@@ -73,6 +73,9 @@ export const statsApi = {
 export const itineraryApi = {
   // 本人行程详情(需登录)
   get: (id) => request(`/itineraries/${id}`),
+  // 保存用户对卡片的修改(需登录, 且只能改自己的)
+  update: (id, payload) =>
+    request(`/itineraries/${id}`, { method: 'PATCH', body: payload }),
   // 分享页: 凭令牌免登录访问
   share: (token) => request(`/share/itinerary/${encodeURIComponent(token)}`),
 }

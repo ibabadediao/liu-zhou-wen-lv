@@ -106,3 +106,22 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 | chitchat | 今天天气怎么样 |
 
 对照日志确认：router 打出 `[router]意图分类结果: xxx`，命中对应子智能体，RAG 类问题能检索到 `data\` 资料内容。
+
+## 六、行程卡片：生成、编辑与分享
+
+链路：`itinerary_agent` 调 `emit_itinerary` → 工具返回 `ITINERARY_MARK + JSON` → `execute_stream` 识别标记 → SSE 下发 `itinerary` 事件 → `main.py` 落库并回传 `id` / `shareToken` → 前端 `ItineraryCard` 渲染。
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /itineraries/{id}` | 需登录且为本人 | 卡片详情；不存在与非本人统一 404 |
+| `PATCH /itineraries/{id}` | 需登录且为本人 | 保存手工修改（标题 / 天 / 单条安排 / 贴士），分享令牌不变 |
+| `GET /share/itinerary/{token}` | 免登录 | 分享页，只返回 `title/days/tips/createdAt` |
+
+约定：
+
+1. **结构校验在服务端重做一遍**（`utils/itinerary_schema.py`）：天数按顺序重编号、空标题占位行丢弃、字段按白名单截断、日期必须 `YYYY-MM-DD`、全部天没有安排时拒绝保存。前端 `maxlength` 只算体验，不能当校验。
+2. **分享令牌不随编辑变化**：用户改完行程后，之前发出去的链接必须仍指向同一份（已更新的）数据。
+3. **`updatedAt != createdAt` 即"用户改过"**，卡片标题下显示"已编辑"。
+4. 分享页只读：`ItineraryCard` 的 `editable` 只在本人会话里传 `true`，编辑动作依赖登录态。
+5. 改卡片或编辑链路后回归：`pytest tests/test_itinerary_update.py -v`（结构校验 + 归属校验 + 历史恢复），前端 `npm run build`。
+
