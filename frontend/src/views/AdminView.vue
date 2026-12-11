@@ -410,6 +410,96 @@
                 </template>
               </div>
             </div>
+
+            <!-- 答案反馈: 用户亲手指认的"答得不好", 比系统推断的缺口更可信 -->
+            <section class="fb-section">
+              <div class="chart-head">
+                <h3>答案反馈 <span class="hint-inline">用户在回答下方点的赞/踩</span></h3>
+                <button
+                  v-if="fb && fb.candidates.length"
+                  class="batch-btn"
+                  @click="copyFeedbackCandidates"
+                >导出评测集候选</button>
+              </div>
+
+              <div v-if="!fb || !fb.rated" class="empty">
+                最近 {{ an.days }} 天还没有收到反馈。用户在每条回答下方点「有用 / 没帮助」后会汇总到这里。
+              </div>
+              <template v-else>
+                <div class="stat-grid an-kpi">
+                  <div class="stat-card">
+                    <span class="stat-value">{{ fb.rated }}</span>
+                    <span class="stat-label">收到反馈</span>
+                    <span class="stat-sub">共 {{ fb.total }} 条记录</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-value">{{ pct(fb.helpful_rate) }}</span>
+                    <span class="stat-label">好评率</span>
+                    <span class="stat-sub">有用 {{ fb.up }} / 没帮助 {{ fb.down }}</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-value" :class="{ warn: fb.down > 0 }">{{ fb.down }}</span>
+                    <span class="stat-label">点踩</span>
+                    <span class="stat-sub">其中 {{ fb.silent_down }} 条未选原因</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-value">{{ fb.candidates.length }}</span>
+                    <span class="stat-label">评测集候选</span>
+                    <span class="stat-sub">去重后的待补样本</span>
+                  </div>
+                </div>
+
+                <div class="an-grid">
+                  <div class="an-block">
+                    <h3>点踩原因</h3>
+                    <div v-if="!fb.reason_counts.length" class="empty">
+                      还没有人选原因，只有裸踩
+                    </div>
+                    <div v-else class="intent-list">
+                      <div v-for="r in fb.reason_counts" :key="r.code" class="intent-row">
+                        <span class="intent-name">{{ r.label }}</span>
+                        <div class="intent-bar">
+                          <i :style="{ width: reasonWidth(r.count) }"></i>
+                        </div>
+                        <span class="intent-count">{{ r.count }}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="an-block">
+                    <h3>
+                      被踩最多的问题
+                      <span class="hint-inline">相似问法已合并</span>
+                    </h3>
+                    <div v-if="!fb.negative_clusters.length" class="empty">暂无</div>
+                    <table v-else class="an-table">
+                      <thead>
+                        <tr>
+                          <th>问题</th>
+                          <th class="num">次数</th>
+                          <th>涉及话题</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="g in fb.negative_clusters" :key="g.question">
+                          <td>
+                            <div class="q-text">{{ g.question }}</div>
+                            <div v-if="g.examples.length" class="q-sub">
+                              同类：{{ g.examples.join(' / ') }}
+                            </div>
+                          </td>
+                          <td class="num warn">{{ g.count }}</td>
+                          <td>
+                            <span v-for="k in g.topics" :key="k" class="kw">{{ k }}</span>
+                            <span v-if="!g.topics.length" class="dim">—</span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </template>
+            </section>
           </template>
         </section>
       </template>
@@ -522,7 +612,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { authApi, analyticsApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
+import { authApi, analyticsApi, feedbackApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
 
 const router = useRouter()
 
@@ -576,6 +666,8 @@ const INTENT_LABEL = {
 const an = ref(null)
 const anLoading = ref(false)
 const anDays = ref(30)
+// 答案反馈统计, 与问询分析同时加载(两个接口都由用户行为驱动, 放一起看才有意义)
+const fb = ref(null)
 
 // 系统配置
 const settings = ref(null)
@@ -887,7 +979,13 @@ async function loadStats() {
 async function loadAnalytics() {
   anLoading.value = true
   try {
-    an.value = await analyticsApi.get(anDays.value)
+    // 一次性并发拉两块: 任一失败都会落到 catch, 不会出现"上面有数、下面空白"的半截状态
+    const [analytics, feedback] = await Promise.all([
+      analyticsApi.get(anDays.value),
+      feedbackApi.admin(anDays.value),
+    ])
+    an.value = analytics
+    fb.value = feedback
   } catch (e) {
     if (isUnauthorized(e)) return
     showToast(e.message || '加载问询分析失败')
@@ -924,6 +1022,33 @@ function shortTime(text) {
   // "2026-12-10 15:20:31" -> "12-10 15:20"
   if (!text) return '—'
   return text.length >= 16 ? text.slice(5, 16) : text
+}
+
+function reasonWidth(count) {
+  // 与意图分布分开算最大值: 原因数量级比提问数小得多, 共用刻度会把横条压成一条线
+  const max = Math.max(1, ...(fb.value?.reason_counts || []).map((r) => r.count))
+  return `${Math.max(2, Math.round((count / max) * 100))}%`
+}
+
+async function copyFeedbackCandidates() {
+  try {
+    const data = await feedbackApi.candidates(anDays.value)
+    if (!data.items.length) {
+      showToast('暂无可导出的候选')
+      return
+    }
+    const text = JSON.stringify(data.items, null, 2)
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      window.prompt('复制下面的 JSON，粘贴到 tests/golden_set.json 的 items 数组里：', text)
+      return
+    }
+    showToast(`已复制 ${data.items.length} 条候选，expected 需人工核对后再用`)
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '导出失败')
+  }
 }
 
 async function copyGaps() {
@@ -1599,6 +1724,22 @@ onMounted(() => {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
   margin-top: 18px;
+}
+
+/* 答案反馈区: 与问询分析隔一条虚线, 避免两块数据看着像同一组 */
+.fb-section {
+  margin-top: 30px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.fb-section .chart-head {
+  margin-top: 16px;
+}
+
+/* 原因标签比意图名长("资料里没有答案"), 沿用 76px 会折成两行 */
+.fb-section .intent-name {
+  width: 112px;
 }
 
 @media (max-width: 900px) {

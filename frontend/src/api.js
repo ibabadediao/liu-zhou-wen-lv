@@ -43,6 +43,16 @@ export const sessionApi = {
   remove: (id) => request(`/sessions/${id}`, { method: 'DELETE' }),
 }
 
+export const feedbackApi = {
+  // 对某条助手回答点赞/点踩, 重复提交为覆盖
+  submit: (messageId, payload) =>
+    request(`/messages/${messageId}/feedback`, { method: 'POST', body: payload }),
+  // 后台: 好评率/原因分布/最近点踩
+  admin: (days = 30) => request(`/admin/feedback?days=${days}`),
+  // 后台: 导出点踩问题为评测集候选
+  candidates: (days = 30) => request(`/admin/feedback/candidates?days=${days}`),
+}
+
 export const kbApi = {
   list: () => request('/admin/kb/documents'),
   remove: (name) =>

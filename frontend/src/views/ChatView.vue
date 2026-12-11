@@ -138,6 +138,64 @@
               editable
               @updated="(data) => (m.itinerary = data)"
             />
+
+            <!-- 回答反馈: 只在回答完成后出现, 点击踩展开原因多选 -->
+            <div
+              v-if="m.role === 'assistant' && !m.streaming && m.id && (m.content || m.itinerary)"
+              class="fb"
+            >
+              <div class="fb-row">
+                <button
+                  class="fb-btn"
+                  :class="{ on: m.feedback?.rating === 1 }"
+                  :disabled="savingFeedback"
+                  @click="rate(m, 1)"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M7 22V11l4.5-9a2.5 2.5 0 0 1 2.4 3.2L13 9h6a2 2 0 0 1 2 2.4l-1.5 8A3 3 0 0 1 16.5 22H7z" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  有用
+                </button>
+                <button
+                  class="fb-btn down"
+                  :class="{ on: m.feedback?.rating === -1 }"
+                  :disabled="savingFeedback"
+                  @click="openDislike(m)"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M17 2v11l-4.5 9a2.5 2.5 0 0 1-2.4-3.2L11 15H5a2 2 0 0 1-2-2.4l1.5-8A3 3 0 0 1 7.5 2H17z" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  没帮助
+                </button>
+                <span v-if="m.feedback" class="fb-note">{{ feedbackNote(m) }}</span>
+              </div>
+
+              <div v-if="activeFeedback === m" class="fb-panel">
+                <p class="fb-title">哪里不好？<span>可多选，帮我们知道该补什么</span></p>
+                <div class="fb-reasons">
+                  <button
+                    v-for="r in FEEDBACK_REASONS"
+                    :key="r.code"
+                    class="fb-chip"
+                    :class="{ on: draftReasons.includes(r.code) }"
+                    @click="toggleReason(r.code)"
+                  >{{ r.label }}</button>
+                </div>
+                <textarea
+                  v-model="draftComment"
+                  class="fb-input"
+                  rows="2"
+                  maxlength="500"
+                  placeholder="补充说明（可不填），例如“问的是停车费，答的是门票”"
+                ></textarea>
+                <div class="fb-actions">
+                  <button class="fb-cancel" @click="activeFeedback = null">取消</button>
+                  <button class="fb-submit" :disabled="savingFeedback" @click="submitDislike(m)">
+                    {{ savingFeedback ? '提交中…' : '提交' }}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -209,7 +267,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { sessionApi, streamChat, uploadFile } from '../api'
+import { feedbackApi, sessionApi, streamChat, uploadFile } from '../api'
 import { auth, logout } from '../store/auth'
 import { renderMarkdown } from '../utils/markdown'
 import ItineraryCard from '../components/ItineraryCard.vue'
@@ -256,6 +314,22 @@ const fileInput = ref(null)
 
 // 待发送的文件列表: 已上传到后端解析, 等用户点发送时一并提交
 const pendingFiles = ref([])
+
+// 点踩原因: 与后端 utils/analytics.FEEDBACK_REASONS 一一对应。
+// 固定选项才能统计成分布, 自由文本只作补充说明。
+const FEEDBACK_REASONS = [
+  { code: 'wrong', label: '信息有误' },
+  { code: 'missing', label: '资料里没有答案' },
+  { code: 'outdated', label: '信息过时' },
+  { code: 'off_topic', label: '没回答我的问题' },
+  { code: 'unclear', label: '表达混乱/太啰嗦' },
+]
+
+// 正在填写点踩原因的那条消息(同一时刻只开一个面板)
+const activeFeedback = ref(null)
+const draftReasons = ref([])
+const draftComment = ref('')
+const savingFeedback = ref(false)
 
 let toastTimer = null
 
@@ -467,6 +541,8 @@ async function send(text) {
           target.content = answer || raw
           // 后端下发的权威思考过程, 覆盖前端累积值, 避免流式期间的偏差
           if (data.process !== undefined) target.process = data.process
+          // 落库后的消息ID: 反馈按钮靠它定位, 没有它就点不了赞踩
+          if (data.message_id) target.id = data.message_id
           target.streaming = false
           scrollToBottom()
         }
@@ -489,6 +565,65 @@ async function send(text) {
   } finally {
     sending.value = false
   }
+}
+
+// ============ 回答反馈 ============
+
+function feedbackNote(m) {
+  const fb = m.feedback
+  if (!fb) return ''
+  if (fb.rating === 1) return '已标记有用'
+  const labels = (fb.reasons || [])
+    .map((c) => FEEDBACK_REASONS.find((r) => r.code === c)?.label)
+    .filter(Boolean)
+  return labels.length ? `已记录：${labels.join('、')}` : '已记录，会据此补资料'
+}
+
+function openDislike(m) {
+  if (activeFeedback.value === m) {
+    activeFeedback.value = null
+    return
+  }
+  activeFeedback.value = m
+  // 之前踩过就回填已选原因, 让用户是在原答案上修改而不是重新填一遍
+  draftReasons.value = m.feedback?.rating === -1 ? [...(m.feedback.reasons || [])] : []
+  draftComment.value = m.feedback?.rating === -1 ? (m.feedback.comment || '') : ''
+}
+
+function toggleReason(code) {
+  const i = draftReasons.value.indexOf(code)
+  if (i >= 0) draftReasons.value.splice(i, 1)
+  else if (draftReasons.value.length < 4) draftReasons.value.push(code)
+}
+
+async function submitFeedback(m, rating, reasons, comment) {
+  if (!m.id) return
+  savingFeedback.value = true
+  try {
+    const data = await feedbackApi.submit(m.id, { rating, reasons, comment })
+    m.feedback = {
+      rating: data.rating,
+      reasons: data.reasons || [],
+      comment: data.comment || '',
+    }
+    activeFeedback.value = null
+    showToast(rating === 1 ? '已记录，谢谢反馈' : '已记录，我们会据此补充资料')
+  } catch (e) {
+    if (e.status === 401) handleUnauthorized()
+    else showToast(e.message || '反馈提交失败')
+  } finally {
+    savingFeedback.value = false
+  }
+}
+
+function rate(m, rating) {
+  if (savingFeedback.value) return
+  submitFeedback(m, rating, [], '')
+}
+
+function submitDislike(m) {
+  if (savingFeedback.value) return
+  submitFeedback(m, -1, [...draftReasons.value], draftComment.value.trim())
 }
 
 function resetTextarea() {
@@ -1035,6 +1170,162 @@ onMounted(async () => {
 .msg-file-meta span {
   font-size: 10.5px;
   opacity: 0.75;
+}
+
+/* ============ 回答反馈 ============ */
+
+.fb {
+  margin-top: 2px;
+}
+
+.fb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.fb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.fb-btn:hover {
+  color: var(--teal-700);
+  background: #f0f7f5;
+}
+
+.fb-btn.on {
+  color: var(--teal-700);
+  background: var(--teal-100);
+  border-color: #c7e6de;
+}
+
+/* 点踩选中用暖色, 与"有用"的绿色区分开, 一眼能看出态度 */
+.fb-btn.on.down {
+  color: #b4573c;
+  background: #fdf0ea;
+  border-color: #f4d6c8;
+}
+
+.fb-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fb-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+.fb-panel {
+  margin-top: 8px;
+  padding: 12px 13px;
+  background: #fbfdfc;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  max-width: 460px;
+  animation: rise 0.18s ease both;
+}
+
+.fb-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.fb-title span {
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.fb-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+
+.fb-chip {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  transition: all 0.15s;
+}
+
+.fb-chip:hover {
+  border-color: #b9d9d1;
+  color: var(--teal-700);
+}
+
+.fb-chip.on {
+  color: var(--teal-700);
+  background: var(--teal-100);
+  border-color: #b9d9d1;
+}
+
+.fb-input {
+  width: 100%;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  resize: vertical;
+}
+
+.fb-input:focus {
+  outline: none;
+  border-color: var(--teal-600);
+}
+
+.fb-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.fb-cancel {
+  padding: 5px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  background: transparent;
+  border-radius: 8px;
+}
+
+.fb-cancel:hover {
+  background: #f0f3f2;
+}
+
+.fb-submit {
+  padding: 5px 14px;
+  font-size: 12.5px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--teal-700), var(--teal-600));
+  border-radius: 8px;
+}
+
+.fb-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .process {

@@ -36,6 +36,8 @@ export default defineConfig({
       '/itineraries': BACKEND,
       // 分享页: 页面路由 /share/{token} 交给 Vite, 接口 /share/itinerary/{token} 走后端
       '/share': { target: BACKEND, bypass: htmlBypass },
+      // 回答反馈(POST /messages/{id}/feedback)
+      '/messages': BACKEND,
     },
   },
 })

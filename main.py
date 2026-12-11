@@ -26,6 +26,7 @@ from utils.chat_history import (
     create_session,
     delete_session,
     delete_user_sessions,
+    get_feedback_analytics,
     get_itinerary,
     get_itinerary_by_token,
     get_messages,
@@ -34,9 +35,11 @@ from utils.chat_history import (
     get_stats,
     list_sessions,
     log_query,
+    save_feedback,
     save_itinerary,
     update_itinerary,
 )
+from utils.analytics import FEEDBACK_REASONS, normalize_reasons
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
 from utils.itinerary_schema import (
     ItineraryValidationError,
@@ -115,6 +118,13 @@ class ItineraryUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     days: list[dict] | None = None
     tips: str | None = Field(default=None, max_length=4000)
+
+
+class FeedbackRequest(BaseModel):
+    """用户对一条回答的评价: rating 1=有用, -1=没帮助"""
+    rating: int
+    reasons: list[str] = Field(default_factory=list)
+    comment: str = Field(default="", max_length=500)
 
 
 # 回答里出现这些说法, 说明模型自己承认"资料没覆盖到" => 疑似资料缺口。
@@ -370,9 +380,10 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
                 partial = "".join(answer_parts).strip()
                 process_text = "".join(process_parts).strip()
                 if partial or itinerary_id:
-                    add_message(session_id, "assistant", partial, process=process_text,
-                                itinerary_id=itinerary_id)
-                    yield _sse("end", {"answer": partial, "process": process_text})
+                    partial_id = add_message(session_id, "assistant", partial, process=process_text,
+                                             itinerary_id=itinerary_id)
+                    yield _sse("end", {"answer": partial, "process": process_text,
+                                       "message_id": partial_id})
                 else:
                     yield _sse("end", {"answer": "", "process": process_text})
                 yield _sse("error", {"message": "回答尚未完成，请稍后再问一次"})
@@ -382,10 +393,13 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
             answer = "".join(answer_parts).strip()
             process_text = "".join(process_parts).strip()
             # 只有卡片没有文字时也要落库, 否则刷新后卡片会丢失
+            message_id = None
             if answer or itinerary_id:
-                add_message(session_id, "assistant", answer, process=process_text,
-                            itinerary_id=itinerary_id)
-            yield _sse("end", {"answer": answer, "process": process_text})
+                message_id = add_message(session_id, "assistant", answer, process=process_text,
+                                         itinerary_id=itinerary_id)
+            # message_id 回传前端: 反馈按钮要靠它定位到底是哪条回答
+            yield _sse("end", {"answer": answer, "process": process_text,
+                               "message_id": message_id})
         finally:
             # 无论正常结束、异常还是客户端中途断开, 都把本轮提问记进埋点, 保证统计不丢样本
             answer_text = "".join(answer_parts).strip()
@@ -437,6 +451,26 @@ def remove_session(session_id: int, user: dict = Depends(auth.get_current_user))
     delete_session(session_id)
     summary_caches.pop(session_id, None)
     return {"deleted": session_id}
+
+
+# ============ 回答反馈 ============
+
+@app.post("/messages/{message_id}/feedback")
+def submit_feedback(message_id: int, payload: FeedbackRequest,
+                    user: dict = Depends(auth.get_current_user)):
+    """
+    对一条助手回答点赞/点踩, 可带原因码与补充说明。
+    同一用户对同一条消息重复提交是覆盖(改主意), 不是追加。
+    """
+    if payload.rating not in (1, -1):
+        raise HTTPException(status_code=400, detail="rating 只能是 1(有用) 或 -1(没帮助)")
+
+    reasons = normalize_reasons(payload.reasons, payload.rating)
+    comment = (payload.comment or "").strip()
+    saved = save_feedback(message_id, user["id"], payload.rating, reasons, comment)
+    if not saved:
+        raise HTTPException(status_code=404, detail="消息不存在")
+    return saved
 
 
 # ============ 行程卡片接口 ============
@@ -691,6 +725,63 @@ def admin_analytics(days: int = 30, user: dict = Depends(auth.require_admin)):
     """
     days = max(1, min(days, 180))
     return get_query_analytics(days=days)
+
+
+@app.get("/admin/feedback")
+def admin_feedback(days: int = 30, user: dict = Depends(auth.require_admin)):
+    """答案反馈统计: 好评率、点踩原因分布、最近点踩清单与评测集候选"""
+    days = max(1, min(days, 180))
+    return {
+        **get_feedback_analytics(days=days),
+        "reason_options": [
+            {"code": code, "label": label} for code, label in FEEDBACK_REASONS.items()
+        ],
+    }
+
+
+@app.get("/admin/feedback/candidates")
+def admin_feedback_candidates(days: int = 30, user: dict = Depends(auth.require_admin)):
+    """
+    把用户点踩过的提问导出成 tests/golden_set.json 的候选条目。
+
+    expected 用当前检索 top-1 作为"建议来源", 只做参考 —— 点踩恰恰说明这个结果
+    可能不对, 所以每条都标 needs_review, 必须人工确认后才能进评测集。
+    没有这一步, 导出的样本会把现有错误固化成"标准答案"。
+    """
+    days = max(1, min(days, 180))
+    data = get_feedback_analytics(days=days)
+
+    retriever = None
+    try:
+        from agent.tools.agent_tools import rag
+
+        retriever = rag.retriever
+    except Exception as e:
+        logger.warning(f"[feedback]检索建议不可用, 仅导出问题: {e}")
+
+    items = []
+    for i, row in enumerate(data["candidates"][:30], 1):
+        suggested: list[str] = []
+        if retriever is not None:
+            try:
+                docs = retriever.retrieve(row["question"], k=1)
+                for doc in docs:
+                    source = (doc.metadata or {}).get("source", "")
+                    name = os.path.basename(source) if source else ""
+                    if name:
+                        suggested.append(name)
+            except Exception as e:
+                logger.warning(f"[feedback]候选检索失败: {e}")
+        items.append({
+            "id": i,
+            "question": row["question"],
+            "expected": suggested,
+            "type": "反馈导入",
+            "needs_review": True,
+            "reasons": row["reasons"],
+            "comment": row["comment"],
+        })
+    return {"days": days, "total": len(items), "items": items}
 
 
 # ============ 配置在线管理 (仅管理员) ============

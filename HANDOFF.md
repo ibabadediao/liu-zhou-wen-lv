@@ -151,4 +151,25 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 5. **话题标签用领域词表匹配（`utils/analytics.py` 的 `LEXICON`），不要换回 n-gram**：字符 n-gram 会切出"际会""么定"这类跨词边界碎片，放在看板上会误导人。词表没命中就留空。
 6. 改埋点或分析口径后回归：`pytest tests/test_analytics.py -v`。
 
+## 八、答案反馈：把"答得不好"变成可执行清单
+
+链路：回答下方点「有用 / 没帮助」→ `POST /messages/{id}/feedback` → `message_feedback` 一行 → 后台「数据看板 / 答案反馈」聚合，或导出成 `tests/golden_set.json` 候选。
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `POST /messages/{message_id}/feedback` | 登录 | `{rating: 1|-1, reasons: [code], comment}`；重复提交为覆盖 |
+| `GET /admin/feedback?days=30` | 管理员 | 好评率、原因分布、最近点踩、被踩问题聚类、评测集候选 |
+| `GET /admin/feedback/candidates?days=30` | 管理员 | 点踩问题导出成评测集条目（`expected` 为检索建议值，`needs_review=true`） |
+
+约定与坑：
+
+1. **`message_id` 必须由 `end` 帧下发**。库里消息是流结束后才写入的，前端在流式期间没有 ID，无法绑定反馈。`main.py` 两处 `_sse("end", ...)` 都带 `message_id`，`get_messages` 也返回每条消息的 `id`。
+2. **只允许评价自己的、role=assistant 的消息**。非本人、用户消息、不存在的 ID 统一 404——用 403/404 区分等于给人一个探测他人对话的接口。
+3. **`UNIQUE(message_id, user_id)` 让重复提交变成覆盖**。用户先踩后赞是改主意，不是两条记录，否则好评率会被同一条回答重复计算。
+4. **反馈要冗余存 `query`**（该回答之前最近一条用户消息）。只存 `message_id` 的话，看板上只有一条孤零零的踩，补资料的人不知道去补什么。
+5. **原因用固定码，不用自由文本**：`utils/analytics.FEEDBACK_REASONS`（信息有误 / 资料里没有答案 / 信息过时 / 没回答我的问题 / 表达混乱）。自由文本只在 `comment` 里做补充，无法统计成分布。
+6. **导出的 `expected` 只是建议值**。用户的踩恰恰说明当前检索结果有问题，直接把它写成标准答案会把错误固化进评测集，所以每条都带 `needs_review`，必须人工核对后再用。
+7. 改反馈链路后回归：`pytest tests/test_feedback.py -v`；开发态新增了 `/messages` 代理，换端口调试时 `VITE_BACKEND` 覆盖即可。
+
+
 

@@ -132,6 +132,33 @@ def _init_db():
                 "CREATE INDEX IF NOT EXISTS idx_query_logs_gap ON query_logs(gap_level)"
             )
 
+            # 答案反馈: 用户对某条助手回答的显式评价(赞/踩 + 原因)
+            # 与 query_logs 的区别: 那是系统侧推断的缺口信号, 这是用户亲手指认的,
+            # 可信度更高, 可直接沉淀成 RAG 评测集样本。
+            # UNIQUE(message_id, user_id) 让"改主意后重新提交"变成覆盖而不是叠加。
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS message_feedback (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    message_id INTEGER NOT NULL,
+                    session_id INTEGER,
+                    user_id    INTEGER NOT NULL,
+                    rating     INTEGER NOT NULL,
+                    reasons    TEXT,
+                    comment    TEXT,
+                    query      TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(message_id, user_id),
+                    FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_feedback_created ON message_feedback(created_at)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_feedback_rating ON message_feedback(rating)"
+            )
+
             # 旧库迁移: 消息表增加 itinerary_id, 让助手消息直接关联它产出的行程卡片
             if "itinerary_id" not in msg_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")
@@ -231,11 +258,13 @@ def get_messages(session_id: int) -> list[dict]:
     try:
         rows = conn.execute(
             """
-            SELECT m.role, m.content, m.files_json, m.process, m.itinerary_id,
+            SELECT m.id, m.role, m.content, m.files_json, m.process, m.itinerary_id,
                    i.title AS it_title, i.days_json, i.tips AS it_tips,
-                   i.share_token, i.created_at AS it_created, i.updated_at AS it_updated
+                   i.share_token, i.created_at AS it_created, i.updated_at AS it_updated,
+                   f.rating AS fb_rating, f.reasons AS fb_reasons, f.comment AS fb_comment
             FROM messages m
             LEFT JOIN itineraries i ON i.id = m.itinerary_id
+            LEFT JOIN message_feedback f ON f.message_id = m.id
             WHERE m.session_id = ?
             ORDER BY m.id
             """,
@@ -243,7 +272,8 @@ def get_messages(session_id: int) -> list[dict]:
         ).fetchall()
         result = []
         for row in rows:
-            msg = {"role": row["role"], "content": row["content"]}
+            # id 让前端能把"这条回答"与反馈绑定; 没有它, 反馈按钮无从落库
+            msg = {"id": row["id"], "role": row["role"], "content": row["content"]}
             if row["files_json"]:
                 try:
                     msg["uploadedFiles"] = _json.loads(row["files_json"])
@@ -253,6 +283,12 @@ def get_messages(session_id: int) -> list[dict]:
                 msg["process"] = row["process"]
             if row["itinerary_id"] and row["days_json"]:
                 msg["itinerary"] = _row_to_itinerary(row)
+            if row["fb_rating"]:
+                msg["feedback"] = {
+                    "rating": row["fb_rating"],
+                    "reasons": _parse_reasons(row["fb_reasons"]),
+                    "comment": row["fb_comment"] or "",
+                }
             result.append(msg)
         return result
     finally:
@@ -603,6 +639,191 @@ def get_query_analytics(days: int = 30) -> dict:
         "daily": daily,
         "top_questions": cluster_questions(records, limit=12),
         "gaps": cluster_questions([r for r in records if r["gap_level"] >= 1], limit=12),
+    }
+
+
+def _parse_reasons(raw: str | None) -> list[str]:
+    """原因码存在 TEXT 列里(JSON 数组), 解析失败一律当空, 不让脏数据拖垮整条消息"""
+    import json as _json
+
+    if not raw:
+        return []
+    try:
+        data = _json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [c for c in data if isinstance(c, str)]
+
+
+def save_feedback(message_id: int, user_id: int, rating: int,
+                  reasons: list[str] | None = None, comment: str = "") -> dict | None:
+    """
+    保存/覆盖用户对某条回答的反馈。
+
+    只允许评价自己的会话里、角色为 assistant 的消息: 不属于本人一律返回 None,
+    由上层转 404, 避免通过 message_id 探测别人的对话。
+    同一用户对同一条消息重复提交是覆盖(改主意), 不是新增。
+
+    :return: {"messageId", "rating", "reasons", "comment"} 或 None
+    """
+    import json as _json
+
+    conn = _connect()
+    try:
+        row = conn.execute(
+            """
+            SELECT m.id, m.session_id, m.role, s.user_id AS owner_id
+            FROM messages m JOIN sessions s ON s.id = m.session_id
+            WHERE m.id = ?
+            """,
+            (message_id,),
+        ).fetchone()
+        if not row or row["role"] != "assistant" or row["owner_id"] != user_id:
+            return None
+
+        # 反馈要能看懂"用户是在评价哪个问题", 所以把这条回答之前最近的一条用户消息一并存下,
+        # 否则看板上只有一条孤零零的踩, 补资料的人不知道去补什么
+        q = conn.execute(
+            "SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND id < ? "
+            "ORDER BY id DESC LIMIT 1",
+            (row["session_id"], message_id),
+        ).fetchone()
+        query = (q["content"] if q else "") or ""
+
+        now = _now()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO message_feedback
+                    (message_id, session_id, user_id, rating, reasons, comment, query, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_id, user_id) DO UPDATE SET
+                    rating = excluded.rating,
+                    reasons = excluded.reasons,
+                    comment = excluded.comment,
+                    updated_at = excluded.updated_at
+                """,
+                (message_id, row["session_id"], user_id, rating,
+                 _json.dumps(reasons or [], ensure_ascii=False), comment, query, now, now),
+            )
+        return {
+            "messageId": message_id,
+            "rating": rating,
+            "reasons": reasons or [],
+            "comment": comment,
+        }
+    finally:
+        conn.close()
+
+
+def get_feedback_analytics(days: int = 30) -> dict:
+    """
+    答案反馈统计: 好评率、点踩原因分布、最近点踩清单、评测集候选。
+
+    candidates 是"用户亲手指认答得不好"的提问(按问法去重), 可直接拿去补进
+    tests/golden_set.json —— 比人工编题更贴近真实用户表达。
+    """
+    from collections import Counter
+
+    from utils.analytics import cluster_questions, reason_labels
+
+    since_date = (datetime.now() - timedelta(days=days - 1)).date()
+    since = since_date.strftime("%Y-%m-%d")
+
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT message_id, rating, reasons, comment, query, created_at "
+            "FROM message_feedback WHERE substr(created_at, 1, 10) >= ? "
+            "ORDER BY created_at DESC",
+            (since,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    records = [dict(r) for r in rows]
+    for r in records:
+        r["reasons"] = _parse_reasons(r["reasons"])
+
+    up = sum(1 for r in records if r["rating"] > 0)
+    down = sum(1 for r in records if r["rating"] < 0)
+    rated = up + down
+
+    reason_counter = Counter()
+    for r in records:
+        if r["rating"] < 0:
+            reason_counter.update(r["reasons"])
+    # 没选原因也算一类: "只点了踩"，说明用户懒得解释，但问题确实存在
+    silent = sum(1 for r in records if r["rating"] < 0 and not r["reasons"])
+
+    daily_map = {r["created_at"][:10]: [0, 0] for r in records}
+    for r in records:
+        day = r["created_at"][:10]
+        if r["rating"] > 0:
+            daily_map[day][0] += 1
+        else:
+            daily_map[day][1] += 1
+
+    daily = []
+    for i in range(days):
+        day = (since_date + timedelta(days=i)).strftime("%Y-%m-%d")
+        got = daily_map.get(day, [0, 0])
+        daily.append({"date": day, "up": got[0], "down": got[1]})
+
+    # 评测集候选: 只取点踩的, 按问法去重(同一问题被踩多次只要一条样本)
+    seen = set()
+    candidates = []
+    for r in records:
+        if r["rating"] >= 0:
+            continue
+        key = (r["query"] or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        candidates.append({
+            "question": key,
+            "reasons": reason_labels(r["reasons"]),
+            "comment": r["comment"] or "",
+            "createdAt": r["created_at"],
+        })
+
+    negative_rows = [
+        {"query": r["query"] or "", "gap_level": 2,
+         "created_at": r["created_at"], "intent": None}
+        for r in records if r["rating"] < 0
+    ]
+
+    recent = []
+    for r in records[:20]:
+        recent.append({
+            "messageId": r["message_id"],
+            "query": r["query"] or "",
+            "rating": r["rating"],
+            "reasons": r["reasons"],
+            "reasonLabels": reason_labels(r["reasons"]),
+            "comment": r["comment"] or "",
+            "createdAt": r["created_at"],
+        })
+
+    return {
+        "since": since,
+        "days": days,
+        "total": len(records),
+        "up": up,
+        "down": down,
+        "rated": rated,
+        "helpful_rate": round(up / rated, 4) if rated else 0.0,
+        "reason_counts": [
+            {"code": code, "label": (reason_labels([code]) or [code])[0], "count": count}
+            for code, count in reason_counter.most_common()
+        ],
+        "silent_down": silent,
+        "daily": daily,
+        "recent": recent,
+        "candidates": candidates[:50],
+        "negative_clusters": cluster_questions(negative_rows, limit=12),
     }
 
 

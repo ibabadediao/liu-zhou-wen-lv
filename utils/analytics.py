@@ -42,6 +42,20 @@ LEXICON = (
     "联票", "免票", "天气", "雨天", "排队", "旺季", "节庆",
 )
 
+# 点踩原因: 固定选项而不是自由文本。
+# 只有固定码才能统计成分布(看"到底是答错了还是资料没有"), 自由文本只作为补充说明。
+# 顺序即前端展示顺序: 先内容错误类, 再体验类。
+FEEDBACK_REASONS = {
+    "wrong": "信息有误",
+    "missing": "资料里没有答案",
+    "outdated": "信息过时",
+    "off_topic": "没回答我的问题",
+    "unclear": "表达混乱/太啰嗦",
+}
+
+# 每条反馈最多选几个原因, 防止前端被绕过后一次塞进大量垃圾码
+MAX_FEEDBACK_REASONS = 4
+
 _KEEP = re.compile(r"[^\w\u4e00-\u9fff]+")
 
 
@@ -103,6 +117,28 @@ def match_topics(texts: list[str], limit: int = 3) -> list[str]:
 
     ranked = sorted(counter.items(), key=lambda x: (-x[1], -len(x[0])))
     return [term for term, _ in ranked[:limit]]
+
+
+def normalize_reasons(codes, rating: int) -> list[str]:
+    """
+    校验前端提交的反馈原因码。
+
+    - 只认词表里的码, 未知码直接丢弃(不报错: 前端版本更新不该让旧反馈提交失败);
+    - 去重并截断到上限;
+    - 点赞不带原因, 直接返回空列表——好评归因没有运营价值, 不必让用户多点几下。
+    """
+    if rating > 0 or not codes:
+        return []
+    result: list[str] = []
+    for code in codes:
+        if isinstance(code, str) and code in FEEDBACK_REASONS and code not in result:
+            result.append(code)
+    return result[:MAX_FEEDBACK_REASONS]
+
+
+def reason_labels(codes: list[str]) -> list[str]:
+    """原因码转中文标签, 供看板与导出使用"""
+    return [FEEDBACK_REASONS[c] for c in codes if c in FEEDBACK_REASONS]
 
 
 def cluster_questions(rows: list[dict], threshold: float = 0.5,
