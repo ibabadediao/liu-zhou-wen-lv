@@ -99,6 +99,39 @@ def _init_db():
                 "CREATE INDEX IF NOT EXISTS idx_itineraries_token ON itineraries(share_token)"
             )
 
+            # 问询埋点: 每轮用户提问一行, 供"问询热力图 + 资料缺口分析"使用
+            # message_id 关联用户消息, UNIQUE 让实时写入与历史回填天然去重
+            # gap_level: 0 正常 / 1 疑似缺口(回答自认资料不足) / 2 确定缺口(检索完全落空)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS query_logs (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    message_id    INTEGER UNIQUE,
+                    session_id    INTEGER,
+                    user_id       INTEGER,
+                    query         TEXT NOT NULL,
+                    intent        TEXT,
+                    gap_level     INTEGER DEFAULT 0,
+                    tools         TEXT,
+                    answer_len    INTEGER DEFAULT 0,
+                    has_itinerary INTEGER DEFAULT 0,
+                    latency_ms    INTEGER DEFAULT 0,
+                    created_at    TEXT NOT NULL
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_query_logs_created ON query_logs(created_at)"
+            )
+            # 旧库迁移: 早期版本用 no_hit(0/1) 记录缺口, 统一改成逐级 gap_level
+            ql_columns = [row["name"] for row in conn.execute("PRAGMA table_info(query_logs)")]
+            if "gap_level" not in ql_columns:
+                conn.execute("ALTER TABLE query_logs ADD COLUMN gap_level INTEGER DEFAULT 0")
+                if "no_hit" in ql_columns:
+                    conn.execute("UPDATE query_logs SET gap_level = 2 WHERE no_hit = 1")
+                logger.info("[chat_history]query_logs 表已迁移: 新增 gap_level 列")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_query_logs_gap ON query_logs(gap_level)"
+            )
+
             # 旧库迁移: 消息表增加 itinerary_id, 让助手消息直接关联它产出的行程卡片
             if "itinerary_id" not in msg_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")
@@ -109,6 +142,17 @@ def _init_db():
             if "updated_at" not in it_columns:
                 conn.execute("ALTER TABLE itineraries ADD COLUMN updated_at TEXT")
                 logger.info("[chat_history]itineraries 表已迁移: 新增 updated_at 列")
+
+            # 历史提问回填: 埋点上线前的提问也要进看板, 靠 message_id UNIQUE 保证幂等
+            conn.execute("""
+                INSERT OR IGNORE INTO query_logs
+                    (message_id, session_id, user_id, query, intent, gap_level,
+                     tools, answer_len, has_itinerary, latency_ms, created_at)
+                SELECT m.id, m.session_id, s.user_id, m.content, NULL, 0,
+                       NULL, 0, 0, 0, m.created_at
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE m.role = 'user'
+            """)
     finally:
         conn.close()
 
@@ -357,11 +401,12 @@ def add_message(session_id: int, role: str, content: str, files_json: str | None
     :param files_json: 上传文件元信息的 JSON 字符串(仅用户消息可能有)
     :param process: 思考过程文本(仅助手消息可能有, 前端折叠展示)
     :param itinerary_id: 该消息产出的行程卡片ID(仅助手消息可能有)
+    :return: 新消息的ID(供问询埋点关联本轮提问)
     """
     conn = _connect()
     try:
         with conn:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO messages(session_id, role, content, files_json, process, itinerary_id, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (session_id, role, content, files_json, process, itinerary_id, _now())
@@ -382,6 +427,7 @@ def add_message(session_id: int, role: str, content: str, files_json: str | None
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",
                 (_now(), session_id)
             )
+            return cursor.lastrowid
     finally:
         conn.close()
 
@@ -451,6 +497,113 @@ def get_stats(days: int = 7) -> dict:
         }
     finally:
         conn.close()
+
+
+def log_query(message_id: int | None, session_id: int | None, user_id: int | None,
+              query: str, intent: str | None = None, gap_level: int = 0,
+              tools: list[str] | None = None, answer_len: int = 0,
+              has_itinerary: bool = False, latency_ms: int = 0) -> None:
+    """
+    记录一轮提问的埋点。
+
+    :param gap_level: 资料缺口程度
+                      0 = 正常回答
+                      1 = 疑似缺口(回答里自认"资料未包含/无法据此回答")
+                      2 = 确定缺口(RAG 检索完全没有命中)
+    :param tools: 本轮实际调用过的工具名
+    同一 message_id 只保留首条: 重试/重复请求不会把同一个问题统计两次。
+    """
+    if not (query or "").strip():
+        return
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO query_logs"
+                "(message_id, session_id, user_id, query, intent, gap_level, tools, "
+                " answer_len, has_itinerary, latency_ms, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (message_id, session_id, user_id, query.strip(), intent,
+                 max(0, min(int(gap_level or 0), 2)), ",".join(tools or []),
+                 int(answer_len or 0), 1 if has_itinerary else 0,
+                 int(latency_ms or 0), _now())
+            )
+    except Exception as e:
+        # 埋点失败绝不能影响对话本身
+        logger.warning(f"[chat_history]问询埋点写入失败: {e}")
+    finally:
+        conn.close()
+
+
+def get_query_analytics(days: int = 30) -> dict:
+    """
+    问询热力图 + 资料缺口分析。
+
+    - top_questions: 高频提问(相似问法已聚类), 用来判断用户到底关心什么
+    - gaps: 有缺口迹象的提问聚类, 就是"该补哪些资料"的清单
+    - intents: 意图分布, 看各类需求占比
+
+    缺口分两级: 确定(检索完全落空)与疑似(回答自认资料不足)。
+    历史回填的行 intent 为空、gap_level=0, 只参与总数与聚类, 不会被误判成缺口。
+    """
+    from collections import Counter
+
+    from utils.analytics import cluster_questions
+
+    since_date = (datetime.now() - timedelta(days=days - 1)).date()
+    since = since_date.strftime("%Y-%m-%d")
+
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT query, intent, gap_level, latency_ms, created_at FROM query_logs "
+            "WHERE substr(created_at, 1, 10) >= ? ORDER BY created_at DESC",
+            (since,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    records = [dict(r) for r in rows]
+    total = len(records)
+    strict = sum(1 for r in records if r["gap_level"] >= 2)
+    suspect = sum(1 for r in records if r["gap_level"] == 1)
+    gap_total = strict + suspect
+    latencies = [r["latency_ms"] for r in records if r["latency_ms"]]
+
+    intent_counter = Counter(r["intent"] or "未采集" for r in records)
+    intent_gap = Counter(r["intent"] or "未采集" for r in records if r["gap_level"] >= 1)
+
+    daily_map = {r["created_at"][:10]: [0, 0] for r in records}
+    for r in records:
+        day = r["created_at"][:10]
+        daily_map[day][0] += 1
+        if r["gap_level"] >= 1:
+            daily_map[day][1] += 1
+
+    daily = []
+    for i in range(days):
+        day = (since_date + timedelta(days=i)).strftime("%Y-%m-%d")
+        got = daily_map.get(day, [0, 0])
+        daily.append({"date": day, "total": got[0], "gap": got[1]})
+
+    return {
+        "since": since,
+        "days": days,
+        "total": total,
+        "gap_total": gap_total,
+        "gap_strict": strict,
+        "gap_suspect": suspect,
+        "gap_rate": round(gap_total / total, 4) if total else 0.0,
+        "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else 0,
+        "classified": sum(v for k, v in intent_counter.items() if k != "未采集"),
+        "intents": [
+            {"intent": k, "count": v, "gap_count": intent_gap.get(k, 0)}
+            for k, v in intent_counter.most_common()
+        ],
+        "daily": daily,
+        "top_questions": cluster_questions(records, limit=12),
+        "gaps": cluster_questions([r for r in records if r["gap_level"] >= 1], limit=12),
+    }
 
 
 def delete_user_sessions(user_id: int) -> int:

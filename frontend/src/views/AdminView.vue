@@ -267,6 +267,151 @@
             </div>
           </template>
         </section>
+
+        <section class="list-card">
+          <div class="list-head">
+            <div>
+              <h2>问询分析</h2>
+              <span class="hint">
+                高频问题看用户真正关心什么；资料缺口是「用户问了、知识库里查不到」的问题
+              </span>
+            </div>
+            <div class="an-tools">
+              <div class="range-tabs">
+                <button
+                  v-for="r in RANGES"
+                  :key="r.days"
+                  :class="{ active: anDays === r.days }"
+                  @click="setRange(r.days)"
+                >
+                  {{ r.label }}
+                </button>
+              </div>
+              <button class="batch-btn" :disabled="anLoading" @click="loadAnalytics">
+                <span v-if="!anLoading">刷新</span>
+                <span v-else class="mini-spinner dark"></span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="anLoading && !an" class="empty">加载中…</div>
+
+          <template v-else-if="an">
+            <div class="stat-grid an-kpi">
+              <div class="stat-card">
+                <span class="stat-value">{{ an.total }}</span>
+                <span class="stat-label">提问总数</span>
+                <span class="stat-sub">{{ an.since }} 起</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value" :class="{ warn: an.gap_total > 0 }">{{ an.gap_total }}</span>
+                <span class="stat-label">资料缺口</span>
+                <span class="stat-sub">
+                  占 {{ pct(an.gap_rate) }} · 确定 {{ an.gap_strict }} / 疑似 {{ an.gap_suspect }}
+                </span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ fmtLatency(an.avg_latency_ms) }}</span>
+                <span class="stat-label">平均响应</span>
+                <span class="stat-sub">提问到回答完成</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-value">{{ an.classified }}</span>
+                <span class="stat-label">已识别意图</span>
+                <span class="stat-sub">其余为升级前回填</span>
+              </div>
+            </div>
+
+            <div class="chart-head">
+              <h3>意图分布</h3>
+            </div>
+            <div v-if="!an.intents.length" class="empty">还没有提问数据</div>
+            <div v-else class="intent-list">
+              <div v-for="it in an.intents" :key="it.intent" class="intent-row">
+                <span class="intent-name">{{ INTENT_LABEL[it.intent] || it.intent }}</span>
+                <div class="intent-bar">
+                  <i :style="{ width: intentWidth(it.count) }"></i>
+                </div>
+                <span class="intent-count">{{ it.count }}</span>
+                <span v-if="it.gap_count" class="intent-gap">缺 {{ it.gap_count }}</span>
+              </div>
+            </div>
+
+            <div class="an-grid">
+              <div class="an-block">
+                <h3>高频问题 <span class="hint-inline">相似问法已合并</span></h3>
+                <div v-if="!an.top_questions.length" class="empty">暂无数据</div>
+                <table v-else class="an-table">
+                  <thead>
+                    <tr>
+                      <th>问题</th>
+                      <th class="num">次数</th>
+                      <th class="num">无资料</th>
+                      <th>最近</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="q in an.top_questions" :key="q.question">
+                      <td>
+                        <div class="q-text">{{ q.question }}</div>
+                        <div v-if="q.examples.length" class="q-sub">
+                          同类：{{ q.examples.join(' / ') }}
+                        </div>
+                      </td>
+                      <td class="num">{{ q.count }}</td>
+                      <td class="num" :class="{ warn: q.gap_count > 0 }">
+                        {{ q.gap_count || '—' }}
+                      </td>
+                      <td class="dim">{{ shortTime(q.last_seen) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="an-block">
+                <h3>
+                  资料缺口
+                  <span class="hint-inline">按「涉及话题」补对应资料最见效</span>
+                </h3>
+                <div v-if="!an.gaps.length" class="empty">
+                  最近 {{ an.days }} 天没有检索落空的提问，知识库覆盖不错
+                </div>
+                <template v-else>
+                  <table class="an-table">
+                    <thead>
+                      <tr>
+                        <th>用户问了什么</th>
+                        <th class="num">次数</th>
+                        <th>涉及话题</th>
+                        <th>最近</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="g in an.gaps" :key="g.question">
+                        <td>
+                          <div class="q-text">{{ g.question }}</div>
+                          <div v-if="g.examples.length" class="q-sub">
+                            同类：{{ g.examples.join(' / ') }}
+                          </div>
+                          <div v-if="g.strict_count" class="q-sub">
+                            其中 {{ g.strict_count }} 次检索完全落空
+                          </div>
+                        </td>
+                        <td class="num">{{ g.count }}</td>
+                        <td>
+                          <span v-for="k in g.topics" :key="k" class="kw">{{ k }}</span>
+                          <span v-if="!g.topics.length" class="dim">—</span>
+                        </td>
+                        <td class="dim">{{ shortTime(g.last_seen) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <button class="batch-btn an-copy" @click="copyGaps">复制缺口清单</button>
+                </template>
+              </div>
+            </div>
+          </template>
+        </section>
       </template>
 
       <template v-else>
@@ -377,7 +522,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { authApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
+import { authApi, analyticsApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
 
 const router = useRouter()
 
@@ -415,6 +560,23 @@ const messagesLoading = ref(false)
 const stats = ref(null)
 const statsLoading = ref(false)
 
+// 问询分析(热力图 + 资料缺口)
+const RANGES = [
+  { days: 7, label: '近 7 天' },
+  { days: 30, label: '近 30 天' },
+  { days: 90, label: '近 90 天' },
+]
+const INTENT_LABEL = {
+  tour_qa: '景点咨询',
+  food_qa: '美食推荐',
+  itinerary: '行程规划',
+  chitchat: '闲聊其他',
+  未采集: '升级前回填',
+}
+const an = ref(null)
+const anLoading = ref(false)
+const anDays = ref(30)
+
 // 系统配置
 const settings = ref(null)
 const settingFields = ref([])
@@ -444,7 +606,10 @@ function barHeight(value) {
 
 function openTab(name) {
   tab.value = name
-  if (name === 'stats' && !stats.value) loadStats()
+  if (name === 'stats') {
+    if (!stats.value) loadStats()
+    if (!an.value) loadAnalytics()
+  }
   if (name === 'settings' && !settings.value) loadSettings()
 }
 
@@ -716,6 +881,68 @@ async function loadStats() {
     showToast(e.message || '加载统计失败')
   } finally {
     statsLoading.value = false
+  }
+}
+
+async function loadAnalytics() {
+  anLoading.value = true
+  try {
+    an.value = await analyticsApi.get(anDays.value)
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '加载问询分析失败')
+  } finally {
+    anLoading.value = false
+  }
+}
+
+function setRange(days) {
+  if (anDays.value === days) return
+  anDays.value = days
+  loadAnalytics()
+}
+
+function pct(rate) {
+  return `${(Number(rate || 0) * 100).toFixed(1)}%`
+}
+
+function fmtLatency(ms) {
+  if (!ms) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
+}
+
+// 意图横条按最多的一类归一, 让占比一眼可比
+const intentMax = computed(() =>
+  an.value ? Math.max(1, ...an.value.intents.map((i) => i.count)) : 1
+)
+
+function intentWidth(count) {
+  return `${Math.max(2, Math.round((count / intentMax.value) * 100))}%`
+}
+
+function shortTime(text) {
+  // "2026-12-10 15:20:31" -> "12-10 15:20"
+  if (!text) return '—'
+  return text.length >= 16 ? text.slice(5, 16) : text
+}
+
+async function copyGaps() {
+  if (!an.value?.gaps?.length) return
+  const lines = [
+    `柳州文旅 · 资料缺口清单（近 ${an.value.days} 天，共 ${an.value.gap_total} 条：` +
+      `确定 ${an.value.gap_strict} / 疑似 ${an.value.gap_suspect}）`,
+    '',
+  ]
+  an.value.gaps.forEach((g, i) => {
+    const kw = g.topics.length ? `｜涉及：${g.topics.join('、')}` : ''
+    lines.push(`${i + 1}. ${g.question}（${g.count} 次，最近 ${shortTime(g.last_seen)}）${kw}`)
+  })
+  const text = lines.join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    showToast('缺口清单已复制，可直接贴给补资料的人')
+  } catch {
+    window.prompt('复制下面的清单：', text)
   }
 }
 
@@ -1089,6 +1316,17 @@ onMounted(() => {
   gap: 12px;
 }
 
+/* 问询分析是 4 个指标, 单独给四列, 避免第 4 张卡单独掉到下一行 */
+.stat-grid.an-kpi {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1080px) {
+  .stat-grid.an-kpi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .setting-list {
   display: grid;
   gap: 12px;
@@ -1275,6 +1513,189 @@ onMounted(() => {
 .bar-date {
   font-size: 11px;
   color: var(--muted);
+}
+
+/* ---------- 问询分析 ---------- */
+.an-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.range-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: #f2f6f4;
+  border-radius: 9px;
+}
+
+.range-tabs button {
+  font-size: 12px;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  padding: 4px 10px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.range-tabs button.active {
+  color: var(--teal-700);
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(20, 33, 30, 0.06);
+}
+
+.intent-list {
+  display: grid;
+  gap: 7px;
+  padding: 2px 2px 6px;
+}
+
+.intent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.intent-name {
+  width: 76px;
+  flex-shrink: 0;
+  color: var(--ink);
+}
+
+.intent-bar {
+  flex: 1;
+  height: 8px;
+  background: #f2f6f4;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.intent-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2fa88f, #0e7c6b);
+  border-radius: 999px;
+}
+
+.intent-count {
+  width: 34px;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.intent-gap {
+  width: 48px;
+  font-size: 11px;
+  color: #b2536a;
+}
+
+.an-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin-top: 18px;
+}
+
+@media (max-width: 900px) {
+  .an-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.an-block h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.hint-inline {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.an-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.an-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 6px 6px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.an-table td {
+  padding: 8px 6px;
+  vertical-align: top;
+  border-bottom: 1px dashed #eef3f1;
+}
+
+.an-table tr:last-child td {
+  border-bottom: none;
+}
+
+.an-table .num {
+  text-align: right;
+  width: 52px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.an-table .num.warn {
+  color: #b2536a;
+  font-weight: 600;
+}
+
+.q-text {
+  color: var(--ink);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.q-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+
+.an-table .dim {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.kw {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--teal-700);
+  background: var(--teal-100);
+  border-radius: 5px;
+  padding: 1px 6px;
+  margin: 0 4px 4px 0;
+}
+
+.an-copy {
+  margin-top: 10px;
+}
+
+.stat-value.warn {
+  color: #b2536a;
 }
 
 .empty {

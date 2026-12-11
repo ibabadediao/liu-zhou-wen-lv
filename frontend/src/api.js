@@ -70,6 +70,11 @@ export const statsApi = {
   get: () => request('/admin/stats'),
 }
 
+export const analyticsApi = {
+  // 问询热力图 + 资料缺口分析
+  get: (days = 30) => request(`/admin/analytics?days=${days}`),
+}
+
 export const itineraryApi = {
   // 本人行程详情(需登录)
   get: (id) => request(`/itineraries/${id}`),

@@ -1,5 +1,6 @@
 from typing import Annotated, Any, Callable, Literal
 from typing_extensions import TypedDict
+import json
 
 from pydantic import BaseModel
 from langchain.agents import create_agent
@@ -8,6 +9,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 
 from model.factory import chat_model
+from rag.rag_service import NO_HIT_MARK
 from utils.logger_handler import logger
 from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
                                  load_itinerary_prompt, load_chitchat_prompt, load_router_prompt)
@@ -46,6 +48,16 @@ class MultiAgentState(TypedDict):
 class RouterIntent(BaseModel):
     """路由节点的结构化输出: 强制模型四选一"""
     intent: Literal["tour_qa", "food_qa", "itinerary", "chitchat"]
+
+
+# 子图节点名 -> 意图名。路由此刻已经决定了走哪个子图, 直接由命名空间反推意图,
+# 比再解析一次路由输出可靠(路由走的是 with_structured_output, 不产生可见 token)
+NODE_TO_INTENT = {
+    "tour_agent": "tour_qa",
+    "food_agent": "food_qa",
+    "itinerary_agent": "itinerary",
+    "chitchat_agent": "chitchat",
+}
 
 
 # ============ 路由节点: 用结构化输出做一次轻量意图分类 ============
@@ -226,6 +238,8 @@ class MultiAgentService:
                  kind="answer"   最终回答正文(逐 token)
                  kind="thinking" 思考过程(模型前置规划 / 工具返回)
                  kind="demote"   修正帧: 之前误作为回答发出的文本其实是思考, 前端需收回
+                 kind="itinerary" 行程卡片的结构化 JSON
+                 kind="trace"    内部埋点帧(意图/工具名/是否检索无命中), 只给上层统计, 不下发前端
         """
         # 把文件上下文拼进当前 user message, 让模型在回答时能看到
         if file_context:
@@ -253,6 +267,7 @@ class MultiAgentService:
         current_id = None            # 当前模型消息ID, 用于识别"换了一条消息"
         answer_buf: list[str] = []   # 当前消息已作为"回答"发出的文本(供 demote 收回用)
         thinking = False             # 当前消息是否已判定为"思考"(即发起了工具调用)
+        intent_sent = False          # 意图只需要上报一次
 
         for ns, (chunk, _metadata) in self.graph.stream(
             {"messages": messages}, stream_mode="messages", subgraphs=True
@@ -261,12 +276,26 @@ class MultiAgentService:
             if not ns:
                 continue
 
+            # 命名空间首段是子图节点名(带运行期 UUID 后缀), 据此反推本轮意图, 供问询埋点使用
+            if not intent_sent:
+                node = str(ns[0]).split(":")[0]
+                if node in NODE_TO_INTENT:
+                    intent_sent = True
+                    yield ("trace", json.dumps(
+                        {"intent": NODE_TO_INTENT[node]}, ensure_ascii=False))
+
             # 工具返回的是"思考素材", 归入思考过程而非最终回答
             if isinstance(chunk, ToolMessage):
                 current_id = None
                 thinking = False
                 answer_buf = []
                 text = _extract_text(chunk.content)
+                tool_name = getattr(chunk, "name", None)
+                if tool_name:
+                    yield ("trace", json.dumps({"tool": tool_name}, ensure_ascii=False))
+                # RAG 检索完全无命中 => 资料缺口, 埋点单独记一笔(不下发前端)
+                if text.startswith(NO_HIT_MARK):
+                    yield ("trace", json.dumps({"no_hit": True}, ensure_ascii=False))
                 # 行程卡片工具: 交出结构化数据, 由上层落库并作为独立事件下发,
                 # 既不进思考区也不进回答正文
                 if text.startswith(ITINERARY_MARK):

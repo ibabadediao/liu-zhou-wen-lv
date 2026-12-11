@@ -9,6 +9,7 @@
 """
 import json
 import os
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Response, UploadFile
@@ -28,9 +29,11 @@ from utils.chat_history import (
     get_itinerary,
     get_itinerary_by_token,
     get_messages,
+    get_query_analytics,
     get_session,
     get_stats,
     list_sessions,
+    log_query,
     save_itinerary,
     update_itinerary,
 )
@@ -112,6 +115,14 @@ class ItineraryUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     days: list[dict] | None = None
     tips: str | None = Field(default=None, max_length=4000)
+
+
+# 回答里出现这些说法, 说明模型自己承认"资料没覆盖到" => 疑似资料缺口。
+# 只用于问询分析打标, 不影响对话本身; 命中即标记为 1 级, 由管理员人工判断是否真缺。
+GAP_HINTS = (
+    "未包含", "没有相关", "未提及", "无法据此", "暂无相关",
+    "资料中没有", "查不到相关", "没有找到相关", "资料未涉及",
+)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -290,9 +301,13 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         if meta_list:
             files_json = json.dumps(meta_list, ensure_ascii=False)
 
-    add_message(session_id, "user", display_query, files_json=files_json)
+    user_message_id = add_message(session_id, "user", display_query, files_json=files_json)
 
     def event_stream():
+        started = time.perf_counter()
+        # 本轮埋点: 意图由子图命名空间反推, 工具名与"检索无命中"由 trace 帧累积
+        trace = {"intent": None, "no_hit": False, "tools": []}
+
         # 首帧先告知会话ID, 前端保存后后续请求携带以维持上下文
         first_frame = {"session_id": session_id}
         if req.uploaded_files:
@@ -303,59 +318,97 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         answer_parts: list[str] = []    # 最终回答正文
         itinerary_id = None             # 本轮产出的行程卡片ID(若有)
         try:
-            stream = service.execute_stream(query, history, file_context=file_context)
-            for kind, text in stream:
-                if kind == "thinking":
-                    process_parts.append(text)
-                elif kind == "demote":
-                    # 修正帧: 该文本先前误发进回答区, 现收回思考过程
-                    process_parts.append(text)
-                    answer_parts = []
-                elif kind == "itinerary":
-                    # 行程卡片: 结构已由工具 schema 校验, 这里落库并生成分享令牌,
-                    # 以独立事件下发, 不计入回答正文
-                    try:
-                        data = json.loads(text)
-                        saved = save_itinerary(
-                            session_id, user["id"],
-                            data.get("title") or "行程方案",
-                            data.get("days") or [],
-                            data.get("tips") or "",
-                        )
-                        itinerary_id = saved["id"]
-                        yield _sse("itinerary", {
-                            "id": saved["id"],
-                            "shareToken": saved["share_token"],
-                            **data,
-                        })
-                    except Exception as e:
-                        logger.error(f"[chat]行程卡片保存失败, 降级为纯文本: {e}")
-                    continue
+            try:
+                stream = service.execute_stream(query, history, file_context=file_context)
+                for kind, text in stream:
+                    if kind == "thinking":
+                        process_parts.append(text)
+                    elif kind == "demote":
+                        # 修正帧: 该文本先前误发进回答区, 现收回思考过程
+                        process_parts.append(text)
+                        answer_parts = []
+                    elif kind == "trace":
+                        # 内部埋点帧: 只累积统计, 绝不下发前端
+                        try:
+                            info = json.loads(text)
+                        except Exception:
+                            continue
+                        if info.get("intent"):
+                            trace["intent"] = info["intent"]
+                        if info.get("no_hit"):
+                            trace["no_hit"] = True
+                        tool_name = info.get("tool")
+                        if tool_name and tool_name not in trace["tools"]:
+                            trace["tools"].append(tool_name)
+                        continue
+                    elif kind == "itinerary":
+                        # 行程卡片: 结构已由工具 schema 校验, 这里落库并生成分享令牌,
+                        # 以独立事件下发, 不计入回答正文
+                        try:
+                            data = json.loads(text)
+                            saved = save_itinerary(
+                                session_id, user["id"],
+                                data.get("title") or "行程方案",
+                                data.get("days") or [],
+                                data.get("tips") or "",
+                            )
+                            itinerary_id = saved["id"]
+                            yield _sse("itinerary", {
+                                "id": saved["id"],
+                                "shareToken": saved["share_token"],
+                                **data,
+                            })
+                        except Exception as e:
+                            logger.error(f"[chat]行程卡片保存失败, 降级为纯文本: {e}")
+                        continue
+                    else:
+                        answer_parts.append(text)
+                    yield _sse("chunk", {"text": text, "kind": kind})
+            except Exception as e:
+                # 网络瞬断/模型超时等: 已有片段仍落库 + 正常发 end, 前端至少能看到已生成的内容
+                logger.error(f"[chat]对话执行中断: {e}", exc_info=True)
+                partial = "".join(answer_parts).strip()
+                process_text = "".join(process_parts).strip()
+                if partial or itinerary_id:
+                    add_message(session_id, "assistant", partial, process=process_text,
+                                itinerary_id=itinerary_id)
+                    yield _sse("end", {"answer": partial, "process": process_text})
                 else:
-                    answer_parts.append(text)
-                yield _sse("chunk", {"text": text, "kind": kind})
-        except Exception as e:
-            # 网络瞬断/模型超时等: 已有片段仍落库 + 正常发 end, 前端至少能看到已生成的内容
-            logger.error(f"[chat]对话执行中断: {e}", exc_info=True)
-            partial = "".join(answer_parts).strip()
-            process_text = "".join(process_parts).strip()
-            if partial or itinerary_id:
-                add_message(session_id, "assistant", partial, process=process_text,
-                            itinerary_id=itinerary_id)
-                yield _sse("end", {"answer": partial, "process": process_text})
-            else:
-                yield _sse("end", {"answer": "", "process": process_text})
-            yield _sse("error", {"message": "回答尚未完成，请稍后再问一次"})
-            return
+                    yield _sse("end", {"answer": "", "process": process_text})
+                yield _sse("error", {"message": "回答尚未完成，请稍后再问一次"})
+                return
 
-        # 逐token流式下最终回答由 answer 片段拼接而成, 落库供下轮作为历史
-        answer = "".join(answer_parts).strip()
-        process_text = "".join(process_parts).strip()
-        # 只有卡片没有文字时也要落库, 否则刷新后卡片会丢失
-        if answer or itinerary_id:
-            add_message(session_id, "assistant", answer, process=process_text,
-                        itinerary_id=itinerary_id)
-        yield _sse("end", {"answer": answer, "process": process_text})
+            # 逐token流式下最终回答由 answer 片段拼接而成, 落库供下轮作为历史
+            answer = "".join(answer_parts).strip()
+            process_text = "".join(process_parts).strip()
+            # 只有卡片没有文字时也要落库, 否则刷新后卡片会丢失
+            if answer or itinerary_id:
+                add_message(session_id, "assistant", answer, process=process_text,
+                            itinerary_id=itinerary_id)
+            yield _sse("end", {"answer": answer, "process": process_text})
+        finally:
+            # 无论正常结束、异常还是客户端中途断开, 都把本轮提问记进埋点, 保证统计不丢样本
+            answer_text = "".join(answer_parts).strip()
+            # 缺口分级: 检索完全落空最确定; 回答里自认"资料未包含/无法据此"算疑似,
+            # 这类问题检索往往返回了不相关资料, 只靠检索状态识别不到, 必须看回答措辞
+            if trace["no_hit"]:
+                gap_level = 2
+            elif any(hint in answer_text for hint in GAP_HINTS):
+                gap_level = 1
+            else:
+                gap_level = 0
+            log_query(
+                message_id=user_message_id,
+                session_id=session_id,
+                user_id=user["id"],
+                query=display_query,
+                intent=trace["intent"],
+                gap_level=gap_level,
+                tools=trace["tools"],
+                answer_len=len(answer_text),
+                has_itinerary=bool(itinerary_id),
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
 
     return StreamingResponse(
         event_stream(),
@@ -625,6 +678,19 @@ def admin_stats(user: dict = Depends(auth.require_admin)):
             "chunks": sum(d["chunks"] for d in docs),
         },
     }
+
+
+@app.get("/admin/analytics")
+def admin_analytics(days: int = 30, user: dict = Depends(auth.require_admin)):
+    """
+    问询热力图 + 资料缺口分析。
+
+    - top_questions: 高频提问(相似问法聚类), 看用户真正关心什么
+    - gaps: 检索完全无命中的提问聚类, 即"该补哪些资料"的清单
+    - intents: 意图分布, 看各类需求占比
+    """
+    days = max(1, min(days, 180))
+    return get_query_analytics(days=days)
 
 
 # ============ 配置在线管理 (仅管理员) ============
