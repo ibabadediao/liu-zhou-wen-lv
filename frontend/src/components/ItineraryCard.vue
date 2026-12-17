@@ -763,34 +763,35 @@ async function copyShare() {
   margin-top: 1px;
 }
 
+/* 标签不再用六种柔彩底色：统一浅灰，只让"美食"带一点品牌橙 */
 .k-sight {
-  color: #0e7c6b;
-  background: #e3f4ef;
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
 .k-food {
-  color: #b2536a;
-  background: #fdeef1;
+  color: var(--accent-deep);
+  background: var(--accent-soft);
 }
 
 .k-move {
-  color: #4a6b8a;
-  background: #eaf1f7;
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
 .k-stay {
-  color: #7a5ea8;
-  background: #f1ecf9;
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
 .k-exp {
-  color: #a06a1f;
-  background: #fbf1e2;
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
 .k-other {
   color: var(--muted);
-  background: #f2f5f4;
+  background: var(--bg-hover);
 }
 
 .it-main {

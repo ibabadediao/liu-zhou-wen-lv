@@ -6,7 +6,7 @@
           <path d="M16 46c6-3 9-8 10-15" />
           <path d="M26 31c1-6 5-9 11-10" />
           <path d="M37 21c5-1 8 2 9 7" />
-          <circle cx="46" cy="16" r="4" fill="#e46a8a" stroke="none" />
+          <circle cx="46" cy="16" r="4" fill="var(--accent)" stroke="none" />
         </svg>
       </div>
       <span class="share-brand">柳州文旅智能体</span>

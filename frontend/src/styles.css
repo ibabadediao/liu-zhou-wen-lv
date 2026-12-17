@@ -1,19 +1,120 @@
+/* ==========================================================================
+   柳州文旅智能体 · 设计令牌层
+   方向：现代产品骨架 + 《柳州市色彩规划》色彩体系
+   - 定位：青山绿水 清秀淡雅 四季彩城
+   - 基调：以「蓝天、碧水、绿树」的自然色为基调（sky / water / bg / line）
+   - 建筑主色：暖灰与清雅明快的淡色（bg / sunken / card）
+   - 点缀：紫荆粉为主，金、红仅极少量出现（tag、状态、日程编号）
+   - 深色墨青字替代纯黑，圆角克制，不用装饰字体
+   规划原文："以『蓝天、碧水、绿树』的自然色为基调"；
+   "粉、金、红为局部点缀色"；"以暖灰色、清雅明快的淡色为主色调"
+   ========================================================================== */
+
 :root {
-  --teal-900: #08312b;
-  --teal-800: #0a4b41;
-  --teal-700: #0e7c6b;
-  --teal-600: #12907c;
-  --teal-100: #e3f4ef;
-  --pink: #e46a8a;
-  --ink: #14211e;
-  --muted: #6b7d78;
-  --line: #e4ebe8;
-  --bg: #f5f8f6;
+  /* ---- 自然色基调：蓝天（sky）+ 碧水（water）+ 青白（bg） ---- */
+  --sky: #eaf4fa; /* 蓝天，极淡，左栏顶部天光 */
+  --water: #4f8492; /* 碧水，深一档，用于线与强调文字 */
+  --water-deep: #35697a; /* 碧水深，压白底作文字约 5.6:1 */
+  --water-soft: #d8eaec; /* 碧水淡，浅青色块 */
+  --willow: #5e8a5c; /* 柳绿，绿树 */
+  --gold: #a2802f; /* 金 */
+  --brick: #a83a2e; /* 红 */
+
+  /* ---- 表面：青白 + 清雅淡色 ---- */
+  --bg: #f8fbfa; /* 青白 */
+  --bg-sunken: #e2f0f0; /* 碧水青白主色面：左栏整面 */
+  --bg-hover: #d3e6e7;
   --card: #ffffff;
-  --shadow-sm: 0 1px 2px rgba(16, 50, 44, 0.06), 0 4px 14px rgba(16, 50, 44, 0.05);
-  --shadow-md: 0 12px 40px rgba(9, 59, 50, 0.12);
-  --radius: 16px;
+  --card-hi: #ffffff;
+  --bg-paper: #f0f7f6;
+
+  /* ---- 文字：墨青 / 灰青 ---- */
+  --ink: #1d2c31; /* 深青墨，替代纯黑 */
+  --ink-soft: #3f5158;
+  --ink-mid: #566a71;
+  --muted: #5f7277; /* 正文级辅助色，对青白底约 4.9:1 */
+  --faint: #9aa9ab; /* 仅用于占位符与装饰，不承载信息 */
+
+  /* ---- 线：青灰 ---- */
+  --line: #d9e7e6;
+  --line-strong: #b9d1d2;
+
+  /* ---- 点缀：紫荆粉（柳州市花），只做局部小面积强调 ---- */
+  --accent: #d98aa5; /* 紫荆粉，填充与圆点 */
+  --accent-deep: #a3476a; /* 压白底作文字时用，约 5.4:1 */
+  --accent-soft: #fbe7ee;
+
+  /* ---- 语义色（后台看板需要） ---- */
+  --ok: #5e8a5c;
+  --warn: #a2802f;
+  --danger: #a83a2e;
+  --ok-soft: #edf4ec;
+  --warn-soft: #f8f2e2;
+  --danger-soft: #faedea;
+
+  /* ---- 兼容别名：旧变量名映射到青灰 / 碧水色板。
+         Chat / Admin / Share / ItineraryCard 未逐页重写时，
+         改这里即可让它们一起切到新视觉，不必动那 5000 行 ---- */
+  --teal-900: #1d2c31;
+  --teal-800: #1d2c31;
+  --teal-700: #2f4750;
+  --teal-600: #4c6a75;
+  --teal-100: #e3f1f1;
+  --pink: var(--accent);
+
+  /* ---- 阴影：三级，都很淡，带一点青调 ---- */
+  --shadow-sm: 0 1px 2px rgba(24, 52, 58, 0.05);
+  --shadow-md: 0 2px 8px rgba(24, 52, 58, 0.06), 0 1px 2px rgba(24, 52, 58, 0.04);
+  --shadow-hard: 0 2px 8px rgba(24, 52, 58, 0.06);
+  --shadow-lg: 0 12px 32px rgba(24, 52, 58, 0.1);
+
+  /* ---- 圆角：8 为主，卡片 12 ---- */
+  --radius: 10px;
+  --r-1: 6px;
+  --r-2: 8px;
+  --r-3: 12px;
+  --r-pill: 999px;
+
+  /* ---- 字阶 ---- */
+  --fs-xs: 11px;
+  --fs-sm: 12.5px;
+  --fs-base: 14px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 22px;
+  --fs-2xl: 28px;
+  --fs-3xl: 36px;
+
+  /* ---- 间距 ---- */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 72px;
+
+  /* ---- 动效 ---- */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-1: 150ms;
+  --dur-2: 250ms;
+  --dur-3: 400ms;
+
+  /* ---- 字体：现代产品用系统字，靠字重和字距做层次，不靠装饰字体 ---- */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Consolas,
+    monospace;
+  /* 兼容旧引用 */
+  --font-body: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-label: var(--font-sans);
 }
+
+/* ==========================================================================
+   基础
+   ========================================================================== */
 
 * {
   box-sizing: border-box;
@@ -27,15 +128,33 @@ body,
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: 1.6;
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#app {
+  position: relative;
+  z-index: 1;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.011em;
+  color: var(--ink);
 }
 
 button {
   font-family: inherit;
+  font-size: inherit;
   cursor: pointer;
   border: none;
   background: none;
@@ -43,38 +162,119 @@ button {
 }
 
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
+  font-size: inherit;
   color: inherit;
 }
 
 a {
-  color: var(--teal-700);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--accent-deep);
+}
+
+/* 焦点：2px 描边 + 2px 偏移，任何底色上都清楚 */
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  border-radius: var(--r-1);
+}
+
+::selection {
+  background: var(--water-soft);
+  color: var(--ink);
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(14, 124, 107, 0.18);
-  border-radius: 8px;
+  background: #c3d9db;
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(14, 124, 107, 0.32);
+  background: #a6c3c6;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-/* ============ Markdown 渲染样式 ============ */
+/* ==========================================================================
+   通用原子
+   ========================================================================== */
+
+/* 小标签：不用等距大写，改成正常字距的灰色小字，产品界面里更常见 */
+.eyebrow {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.rule {
+  height: 1px;
+  border: 0;
+  margin: var(--s-5) 0;
+  background: var(--line);
+}
+
+/* 编排入场：4 组错峰，幅度小、快，避免"演示感" */
+.reveal {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.reveal.is-in {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    transform var(--dur-3) var(--ease-out);
+}
+
+.reveal:nth-child(2) {
+  transition-delay: 60ms;
+}
+
+.reveal:nth-child(3) {
+  transition-delay: 120ms;
+}
+
+.reveal:nth-child(4) {
+  transition-delay: 180ms;
+}
+
+.reveal:nth-child(5) {
+  transition-delay: 240ms;
+}
+
+/* ==========================================================================
+   Markdown 渲染
+   ========================================================================== */
+
 .md {
   line-height: 1.75;
-  font-size: 15px;
+  font-size: var(--fs-base);
   word-break: break-word;
+  color: var(--ink-soft);
 }
 
 .md > *:first-child {
@@ -89,15 +289,15 @@ a {
 .md h2,
 .md h3,
 .md h4 {
-  margin: 1.1em 0 0.5em;
+  margin: 1.3em 0 0.5em;
   line-height: 1.35;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
 .md h1 {
-  font-size: 1.35em;
-  padding-bottom: 0.3em;
-  border-bottom: 1px solid var(--line);
+  font-size: 1.4em;
 }
 
 .md h2 {
@@ -105,105 +305,129 @@ a {
 }
 
 .md h3 {
-  font-size: 1.04em;
+  font-size: 1.02em;
 }
 
 .md p {
-  margin: 0.6em 0;
+  margin: 0.65em 0;
 }
 
 .md ul,
 .md ol {
-  margin: 0.6em 0;
-  padding-left: 1.4em;
+  margin: 0.65em 0;
+  padding-left: 1.35em;
 }
 
 .md li {
-  margin: 0.25em 0;
+  margin: 0.3em 0;
+}
+
+.md li::marker {
+  color: var(--faint);
 }
 
 .md strong {
-  font-weight: 700;
-  color: var(--teal-800);
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .md code {
-  background: #eef4f2;
-  color: #1d5a4e;
-  padding: 0.12em 0.4em;
-  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--ink);
+  padding: 0.12em 0.38em;
+  border-radius: var(--r-1);
   font-size: 0.9em;
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-family: var(--font-mono);
 }
 
 .md pre {
-  background: #102a25;
-  color: #e6f4f0;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  color: var(--ink);
   padding: 14px 16px;
-  border-radius: 12px;
+  border-radius: var(--r-2);
   overflow-x: auto;
-  margin: 0.8em 0;
+  margin: 0.85em 0;
 }
 
 .md pre code {
   background: transparent;
-  color: inherit;
   padding: 0;
 }
 
 .md blockquote {
-  margin: 0.8em 0;
-  padding: 0.4em 1em;
-  border-left: 3px solid var(--teal-600);
-  background: var(--teal-100);
-  color: #33564d;
-  border-radius: 0 8px 8px 0;
+  margin: 0.85em 0;
+  padding: 0.5em 1em;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+  background: transparent;
+  border-radius: 0;
 }
 
 .md table {
   border-collapse: collapse;
   width: 100%;
-  margin: 0.8em 0;
+  margin: 0.85em 0;
   font-size: 0.94em;
 }
 
 .md th,
 .md td {
-  border: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   padding: 8px 10px;
   text-align: left;
 }
 
 .md th {
-  background: #f1f7f5;
   font-weight: 600;
+  color: var(--ink);
+  font-size: 0.94em;
 }
 
 .md hr {
   border: none;
   border-top: 1px solid var(--line);
-  margin: 1.2em 0;
+  margin: 1.4em 0;
 }
 
 .md img {
   max-width: 100%;
-  border-radius: 10px;
+  border-radius: var(--r-2);
 }
 
-/* 流式输出光标 */
+/* 流式光标 */
 .caret {
   display: inline-block;
-  width: 7px;
-  height: 1.05em;
+  width: 2px;
+  height: 1.02em;
   margin-left: 2px;
   vertical-align: -2px;
-  background: var(--teal-700);
-  border-radius: 2px;
+  background: var(--ink);
   animation: blink 1s steps(2, start) infinite;
 }
 
 @keyframes blink {
   to {
     visibility: hidden;
+  }
+}
+
+/* ==========================================================================
+   动效降级
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .reveal {
+    opacity: 1;
+    transform: none;
   }
 }

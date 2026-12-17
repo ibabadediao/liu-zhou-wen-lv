@@ -1702,7 +1702,7 @@ onMounted(() => {
 .intent-bar i {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #2fa88f, #0e7c6b);
+  background: var(--ink);
   border-radius: 999px;
 }
 
@@ -1882,7 +1882,7 @@ onMounted(() => {
 }
 
 .doc-icon.pdf {
-  background: linear-gradient(135deg, #e46a8a, #cf5777);
+  background: var(--line-strong);
 }
 
 .doc-meta {

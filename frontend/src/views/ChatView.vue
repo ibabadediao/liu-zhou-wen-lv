@@ -4,7 +4,7 @@
       <div class="side-head">
         <div class="logo" aria-hidden="true">
           <svg viewBox="0 0 64 64" width="24" height="24" fill="none">
-            <circle cx="32" cy="29" r="5" fill="#e46a8a"/>
+            <circle cx="32" cy="29" r="5" fill="var(--accent)"/>
             <path d="M10 50c7-14 12-20 18-20s11 6 18 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
             <path d="M15 50c6-14 11-20 17-20s11 6 17 20" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
             <path d="M21 50c4-8 8-12 12-12s8 4 12 12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
@@ -83,7 +83,6 @@
 
       <section ref="scroller" class="messages">
         <div v-if="messages.length === 0" class="hero">
-          <p class="eyebrow">LIUZHOU TRAVEL AGENT</p>
           <h2>今天想在柳州怎么玩？</h2>
           <p class="hero-sub">景点、螺蛳粉、两日游路线，或者只是聊聊天气，都可以。</p>
           <div class="chips">
@@ -663,102 +662,102 @@ onMounted(async () => {
   background: var(--bg);
 }
 
-/* ============ 侧边栏 ============ */
+/* ============ 侧边栏：浅灰面板 + 发丝分割，不再用深色色块 ============ */
 .sidebar {
-  width: 272px;
+  width: 262px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 22px 16px 16px;
-  color: #e7f5f0;
-  background: linear-gradient(180deg, #08312b 0%, #0a4b41 58%, #0c5a4d 100%);
+  padding: 14px 10px 12px;
+  color: var(--ink);
+  background: var(--bg-sunken);
+  border-right: 1px solid var(--line);
 }
 
 .side-head {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 0 6px;
-  margin-bottom: 22px;
+  gap: 9px;
+  padding: 4px 8px 0;
+  margin-bottom: 14px;
 }
 
 .logo {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  font-weight: 700;
-  font-size: 19px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ink);
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .brand-text strong {
-  font-size: 14.5px;
-  letter-spacing: 0.5px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .brand-text span {
   font-size: 11px;
-  color: rgba(231, 245, 240, 0.5);
-  letter-spacing: 1.5px;
+  color: var(--muted);
+  letter-spacing: 0;
 }
 
+/* 新对话：近黑实心。产品界面里主动作就该是最稳的那颗按钮 */
 .new-chat {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  padding: 11px 0;
-  border-radius: 11px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #08312b;
-  background: linear-gradient(120deg, #9be9d8, #5ed3bb);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
-  transition: transform 0.16s ease, filter 0.16s ease;
+  padding: 9px 0;
+  border-radius: var(--r-2);
+  font-size: 13px;
+  font-weight: 500;
+  color: #fff;
+  background: var(--ink);
+  transition: background var(--dur-1) ease;
 }
 
 .new-chat:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.04);
+  background: #2e2e2b;
 }
 
 .admin-entry {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  margin-top: 8px;
-  padding: 10px 0;
-  border-radius: 11px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: rgba(231, 245, 240, 0.85);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  transition: background 0.16s ease, color 0.16s ease;
+  margin-top: 6px;
+  padding: 8px 0;
+  border-radius: var(--r-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  transition: background var(--dur-1) ease, border-color var(--dur-1) ease;
 }
 
 .admin-entry:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
 }
 
 .side-label {
-  margin: 24px 8px 10px;
+  margin: 18px 8px 6px;
   font-size: 11px;
-  letter-spacing: 2px;
-  color: rgba(231, 245, 240, 0.42);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
 }
 
 .sessions {
@@ -766,56 +765,55 @@ onMounted(async () => {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin: 0 -4px;
-  padding: 0 4px;
-}
-
-.sessions::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  gap: 2px;
+  margin: 0 -2px;
+  padding: 0 2px;
 }
 
 .empty-tip {
-  margin: 8px 8px;
-  font-size: 12.5px;
-  color: rgba(231, 245, 240, 0.42);
-  line-height: 1.7;
+  margin: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.65;
 }
 
 .session-item {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  padding: 10px 10px;
-  border-radius: 10px;
+  padding: 8px 9px;
+  border-radius: var(--r-1);
   text-align: left;
-  font-size: 13.5px;
-  color: rgba(231, 245, 240, 0.78);
-  transition: background 0.16s ease, color 0.16s ease;
+  font-size: 13px;
+  color: var(--ink-soft);
+  transition: background var(--dur-1) ease, color var(--dur-1) ease;
 }
 
 .session-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  background: var(--bg-hover);
+  color: var(--ink);
 }
 
+/* 选中态：白卡片浮在浅灰面板上，靠明度差而不是色彩 */
 .session-item.active {
-  background: rgba(155, 233, 216, 0.16);
-  color: #fff;
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--shadow-sm);
 }
 
 .dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: rgba(155, 233, 216, 0.5);
+  background: var(--line-strong);
 }
 
+/* 橙色在这里第二次出现：只标记当前会话 */
 .session-item.active .dot {
-  background: #5ed3bb;
-  box-shadow: 0 0 0 3px rgba(94, 211, 187, 0.2);
+  background: var(--accent);
 }
 
 .title {
@@ -828,13 +826,13 @@ onMounted(async () => {
 .del {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
-  border-radius: 7px;
-  color: rgba(231, 245, 240, 0.45);
+  border-radius: var(--r-1);
+  color: var(--faint);
   opacity: 0;
-  transition: all 0.15s ease;
+  transition: all var(--dur-1) ease;
 }
 
 .session-item:hover .del {
@@ -842,41 +840,42 @@ onMounted(async () => {
 }
 
 .del:hover {
-  background: rgba(228, 106, 138, 0.22);
-  color: #ffb9ca;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .side-user {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 12px 10px 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  gap: 9px;
+  margin-top: 10px;
+  padding: 10px 6px 2px;
+  border-top: 1px solid var(--line);
 }
 
 .user-avatar {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  font-size: 14px;
-  font-weight: 700;
-  color: #08312b;
-  background: linear-gradient(135deg, #9be9d8, #4cc9ae);
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--ink);
 }
 
 .user-meta {
   flex: 1;
   display: flex;
   flex-direction: column;
-  line-height: 1.4;
+  line-height: 1.35;
   overflow: hidden;
 }
 
 .user-meta strong {
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -884,22 +883,22 @@ onMounted(async () => {
 
 .user-meta span {
   font-size: 11px;
-  color: rgba(231, 245, 240, 0.45);
+  color: var(--muted);
 }
 
 .logout {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  color: rgba(231, 245, 240, 0.6);
-  transition: all 0.15s ease;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-1);
+  color: var(--muted);
+  transition: all var(--dur-1) ease;
 }
 
 .logout:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  background: var(--bg-hover);
+  color: var(--ink);
 }
 
 /* ============ 主区域 ============ */
@@ -909,43 +908,42 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: radial-gradient(circle at 88% -10%, #eaf6f2 0%, #f7faf8 42%, #ffffff 100%);
+  background: var(--bg);
 }
 
 .topbar {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 26px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(10px);
+  background: var(--bg);
 }
 
 .menu {
   display: none;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  color: var(--teal-800);
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-1);
+  color: var(--ink);
 }
 
 .menu:hover {
-  background: var(--teal-100);
+  background: var(--bg-hover);
 }
 
 .top-title {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
 }
 
 .top-title h1 {
   margin: 0;
-  font-size: 15.5px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -954,57 +952,58 @@ onMounted(async () => {
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11.5px;
   color: var(--muted);
   flex-shrink: 0;
 }
 
+/* 唯一的绿色：在线状态。语义色就该只表达语义 */
 .status i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #21b08f;
-  box-shadow: 0 0 0 3px rgba(33, 176, 143, 0.16);
+  background: var(--ok);
 }
 
 .messages {
   flex: 1;
   overflow-y: auto;
-  padding: 30px 26px 18px;
+  padding: 24px 20px 16px;
   scroll-behavior: smooth;
 }
 
+/* 空态不做入场动画：它是每进一个会话都会看到的东西，动一次就够了 */
 .hero {
   max-width: 720px;
-  margin: 8vh auto 0;
+  margin: 21vh auto 0;
   text-align: center;
-  animation: rise 0.45s ease both;
 }
 
 @keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(8px);
   }
 }
 
 .eyebrow {
-  margin: 0 0 14px;
-  font-size: 11px;
-  letter-spacing: 3.5px;
-  color: var(--teal-600);
-  opacity: 0.7;
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
 }
 
 .hero h2 {
-  margin: 0 0 12px;
-  font-size: clamp(24px, 3vw, 32px);
-  letter-spacing: 0.5px;
+  margin: 0 0 10px;
+  font-size: clamp(22px, 2.6vw, 28px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 .hero-sub {
-  margin: 0 0 26px;
+  margin: 0 0 24px;
   font-size: 14px;
   color: var(--muted);
 }
@@ -1013,33 +1012,31 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .chips button {
-  padding: 10px 16px;
+  padding: 8px 14px;
   font-size: 13px;
-  color: #33564d;
-  background: #fff;
+  color: var(--ink-soft);
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 999px;
-  box-shadow: var(--shadow-sm);
-  transition: all 0.16s ease;
+  border-radius: var(--r-2);
+  transition: all var(--dur-1) ease;
 }
 
 .chips button:hover {
-  color: var(--teal-800);
-  border-color: rgba(18, 144, 124, 0.4);
-  transform: translateY(-1px);
-  box-shadow: 0 8px 18px rgba(14, 124, 107, 0.12);
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
 }
 
 .msg {
   display: flex;
-  gap: 12px;
-  max-width: 860px;
-  margin: 0 auto 22px;
-  animation: rise 0.28s ease both;
+  gap: 10px;
+  max-width: 820px;
+  margin: 0 auto 20px;
+  animation: rise 0.25s var(--ease-out) both;
 }
 
 .msg.user {
@@ -1049,31 +1046,30 @@ onMounted(async () => {
 .msg-avatar {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
-  margin-top: 2px;
-  border-radius: 11px;
-  font-size: 14px;
-  font-weight: 700;
+  margin-top: 3px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .msg.assistant .msg-avatar {
   color: #fff;
-  background: linear-gradient(135deg, var(--teal-700), var(--teal-600));
-  box-shadow: 0 6px 14px rgba(14, 124, 107, 0.24);
+  background: var(--ink);
 }
 
 .msg.user .msg-avatar {
-  color: #08312b;
-  background: linear-gradient(135deg, #ffe0e8, #f7c3d1);
+  color: var(--ink);
+  background: var(--bg-hover);
 }
 
 .bubble-wrap {
-  max-width: min(78%, 680px);
+  max-width: min(80%, 660px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .msg.user .bubble-wrap {
@@ -1081,24 +1077,24 @@ onMounted(async () => {
 }
 
 .bubble {
-  padding: 13px 17px;
-  border-radius: 16px;
-  font-size: 15px;
+  padding: 10px 14px;
+  border-radius: var(--r-3);
+  font-size: 14px;
   line-height: 1.75;
-  box-shadow: var(--shadow-sm);
 }
 
+/* 助手回答不再包一层白卡：像 ChatGPT 那样直接是正文，靠排版而不是容器区分 */
 .msg.assistant .bubble {
-  background: #fff;
-  border: 1px solid var(--line);
-  border-top-left-radius: 6px;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
 }
 
 .msg.user .bubble {
-  color: #fff;
-  background: linear-gradient(135deg, #0f8875, #0b6a5b);
-  border-top-right-radius: 6px;
-  box-shadow: 0 8px 18px rgba(11, 106, 91, 0.22);
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-top-right-radius: var(--r-1);
 }
 
 .plain {
@@ -1118,9 +1114,9 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
   min-width: 0;
   max-width: 220px;
 }
@@ -1135,7 +1131,7 @@ onMounted(async () => {
 .msg-file img {
   max-width: 100%;
   max-height: 120px;
-  border-radius: 7px;
+  border-radius: var(--r-1);
   object-fit: cover;
   display: block;
 }
@@ -1146,22 +1142,23 @@ onMounted(async () => {
   width: 32px;
   height: 32px;
   flex-shrink: 0;
-  border-radius: 7px;
-  color: #fff;
-  background: linear-gradient(135deg, rgba(255,255,255,0.25), rgba(255,255,255,0.1));
+  border-radius: var(--r-1);
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
+/* 用户气泡改成浅灰底之后，文件信息必须跟着转深色，否则白字看不见 */
 .msg-file-meta {
   display: flex;
   flex-direction: column;
   min-width: 0;
   line-height: 1.3;
-  color: #fff;
+  color: var(--ink);
 }
 
 .msg-file-meta strong {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1169,7 +1166,7 @@ onMounted(async () => {
 
 .msg-file-meta span {
   font-size: 10.5px;
-  opacity: 0.75;
+  color: var(--muted);
 }
 
 /* ============ 回答反馈 ============ */
@@ -1199,14 +1196,14 @@ onMounted(async () => {
 }
 
 .fb-btn:hover {
-  color: var(--teal-700);
-  background: #f0f7f5;
+  color: var(--ink);
+  background: var(--bg-hover);
 }
 
 .fb-btn.on {
-  color: var(--teal-700);
-  background: var(--teal-100);
-  border-color: #c7e6de;
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
 }
 
 /* 点踩选中用暖色, 与"有用"的绿色区分开, 一眼能看出态度 */
@@ -1230,9 +1227,9 @@ onMounted(async () => {
 .fb-panel {
   margin-top: 8px;
   padding: 12px 13px;
-  background: #fbfdfc;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-2);
   max-width: 460px;
   animation: rise 0.18s ease both;
 }
@@ -1261,21 +1258,21 @@ onMounted(async () => {
   padding: 4px 10px;
   font-size: 12px;
   color: var(--muted);
-  background: #fff;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 999px;
-  transition: all 0.15s;
+  border-radius: var(--r-pill);
+  transition: all var(--dur-1) ease;
 }
 
 .fb-chip:hover {
-  border-color: #b9d9d1;
-  color: var(--teal-700);
+  border-color: var(--line-strong);
+  color: var(--ink);
 }
 
 .fb-chip.on {
-  color: var(--teal-700);
-  background: var(--teal-100);
-  border-color: #b9d9d1;
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
 }
 
 .fb-input {
@@ -1285,15 +1282,15 @@ onMounted(async () => {
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--ink);
-  background: #fff;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--r-1);
   resize: vertical;
 }
 
 .fb-input:focus {
   outline: none;
-  border-color: var(--teal-600);
+  border-color: var(--ink);
 }
 
 .fb-actions {
@@ -1308,19 +1305,19 @@ onMounted(async () => {
   font-size: 12.5px;
   color: var(--muted);
   background: transparent;
-  border-radius: 8px;
+  border-radius: var(--r-1);
 }
 
 .fb-cancel:hover {
-  background: #f0f3f2;
+  background: var(--bg-hover);
 }
 
 .fb-submit {
   padding: 5px 14px;
   font-size: 12.5px;
   color: #fff;
-  background: linear-gradient(135deg, var(--teal-700), var(--teal-600));
-  border-radius: 8px;
+  background: var(--ink);
+  border-radius: var(--r-1);
 }
 
 .fb-submit:disabled {
@@ -1328,25 +1325,26 @@ onMounted(async () => {
   cursor: default;
 }
 
+/* 思考过程：虚线框太"文档"，改成浅底块 */
 .process {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.7);
-  border: 1px dashed #d5e3de;
-  border-radius: 10px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
   padding: 8px 12px;
 }
 
 .process summary {
   cursor: pointer;
   user-select: none;
-  font-weight: 600;
-  color: #5c7a72;
+  font-weight: 500;
+  color: var(--ink-soft);
 }
 
 .thinking-live {
   font-weight: 400;
-  color: #12a08b;
+  color: var(--muted);
   animation: pulse 1.4s ease-in-out infinite;
 }
 
@@ -1361,19 +1359,19 @@ onMounted(async () => {
   line-height: 1.7;
   max-height: 220px;
   overflow-y: auto;
-  color: #6b7d78;
+  color: var(--muted);
 }
 
 /* ============ 输入区 ============ */
 .composer {
-  padding: 12px 26px 18px;
+  padding: 10px 20px 14px;
 }
 
 .file-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  max-width: 860px;
+  max-width: 820px;
   margin: 0 auto 8px;
 }
 
@@ -1382,13 +1380,12 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   padding: 6px 10px 6px 6px;
-  background: #fff;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-2);
   min-width: 0;
   max-width: 260px;
-  box-shadow: var(--shadow-sm);
-  animation: rise 0.2s ease both;
+  animation: rise 0.2s var(--ease-out) both;
 }
 
 .file-chip.uploading {
@@ -1399,12 +1396,12 @@ onMounted(async () => {
   position: relative;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
-  border-radius: 7px;
-  color: #0f8875;
-  background: linear-gradient(135deg, #e9f6f2, #cbebe1);
+  border-radius: var(--r-1);
+  color: var(--ink-soft);
+  background: var(--bg-hover);
   overflow: hidden;
 }
 
@@ -1419,7 +1416,7 @@ onMounted(async () => {
   inset: 0;
   border-radius: inherit;
   border: 2px solid transparent;
-  border-top-color: #0f8875;
+  border-top-color: var(--ink);
   animation: spin 0.8s linear infinite;
 }
 
@@ -1436,8 +1433,8 @@ onMounted(async () => {
 
 .chip-name {
   font-size: 12.5px;
-  font-weight: 600;
-  color: #08312b;
+  font-weight: 500;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1445,7 +1442,7 @@ onMounted(async () => {
 
 .chip-type {
   font-size: 11px;
-  color: #9aaba5;
+  color: var(--muted);
 }
 
 .chip-del {
@@ -1453,50 +1450,51 @@ onMounted(async () => {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  color: #9aaba5;
+  color: var(--faint);
   font-size: 14px;
   line-height: 1;
-  transition: all 0.15s ease;
+  transition: all var(--dur-1) ease;
 }
 
 .chip-del:hover {
-  color: #e85a7a;
-  background: #fde7ee;
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
+/* 输入框：一整个白底圆角块，聚焦时只变边框和一圈极淡的光 */
 .composer-box {
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  max-width: 860px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 10px 10px 10px 14px;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  box-shadow: 0 10px 30px rgba(16, 50, 44, 0.08);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  padding: 6px 6px 6px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur-1) ease, box-shadow var(--dur-1) ease;
 }
 
 .composer-box:focus-within {
-  border-color: rgba(18, 144, 124, 0.5);
-  box-shadow: 0 10px 34px rgba(14, 124, 107, 0.14);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(26, 26, 24, 0.07);
 }
 
 .attach {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
-  border-radius: 10px;
-  color: #5c7a72;
-  transition: all 0.15s ease;
+  border-radius: var(--r-1);
+  color: var(--muted);
+  transition: all var(--dur-1) ease;
 }
 
 .attach:hover {
-  color: var(--teal-800);
-  background: #e9f6f2;
+  color: var(--ink);
+  background: var(--bg-hover);
 }
 
 .composer-box textarea {
@@ -1504,46 +1502,44 @@ onMounted(async () => {
   resize: none;
   border: none;
   outline: none;
-  padding: 8px 0;
+  padding: 7px 0;
   max-height: 168px;
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 1.65;
   background: transparent;
 }
 
 .composer-box textarea::placeholder {
-  color: #9aaba5;
+  color: var(--faint);
 }
 
 .send {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
-  border-radius: 12px;
+  border-radius: var(--r-2);
   color: #fff;
-  background: linear-gradient(135deg, var(--teal-700), var(--teal-600));
-  box-shadow: 0 8px 16px rgba(14, 124, 107, 0.26);
-  transition: all 0.16s ease;
+  background: var(--ink);
+  transition: background var(--dur-1) ease, opacity var(--dur-1) ease;
 }
 
 .send:hover:not(:disabled) {
-  transform: translateY(-1px);
+  background: #2e2e2b;
 }
 
 .send:disabled {
-  opacity: 0.4;
+  opacity: 0.3;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .footnote {
-  max-width: 860px;
-  margin: 9px auto 0;
+  max-width: 820px;
+  margin: 8px auto 0;
   text-align: center;
   font-size: 11px;
-  color: #9aaba5;
+  color: var(--faint);
 }
 
 /* ============ 提示 ============ */
