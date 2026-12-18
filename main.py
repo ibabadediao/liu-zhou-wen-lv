@@ -12,7 +12,33 @@ import os
 import time
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Response, UploadFile
+
+def _load_dotenv(path: Path) -> None:
+    """
+    本地直接用 uvicorn 启动时读取项目根目录 .env(如 AMAP_JS_KEY 等);
+    已存在的环境变量优先(容器 env_file / 系统环境变量不会被覆盖)
+    """
+    if not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv(Path(__file__).resolve().parent / ".env")
+
+from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -40,7 +66,16 @@ from utils.chat_history import (
     update_itinerary,
 )
 from utils.analytics import FEEDBACK_REASONS, normalize_reasons
+from utils.amap_client import amap_configured
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
+from utils.itinerary_geo import (
+    BASE_MAP_MAX_SIZE,
+    BASE_MAP_MAX_ZOOM,
+    BASE_MAP_MIN_ZOOM,
+    build_itinerary_map,
+    static_base_png,
+    static_map_png,
+)
 from utils.itinerary_schema import (
     ItineraryValidationError,
     clean_text,
@@ -197,6 +232,22 @@ def me(user: dict = Depends(auth.get_current_user)):
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "柳州文旅智能体"}
+
+
+@app.get("/config/map")
+def map_config():
+    """
+    前端地图初始化配置(公开):
+    - JS API key 由部署方通过环境变量 AMAP_JS_KEY / AMAP_JS_SECURITY_CODE 注入, 不写进代码仓库
+    - 未配置 JS key 时 amapJsKey 为空, 前端自动退化为后端生成的静态路线图(复用 Web 服务 key)
+    """
+    return {
+        "provider": "amap",
+        "coordSystem": "GCJ-02",
+        "amapJsKey": os.environ.get("AMAP_JS_KEY", "").strip(),
+        "amapJsSecurityCode": os.environ.get("AMAP_JS_SECURITY_CODE", "").strip(),
+        "staticMap": amap_configured(),
+    }
 
 
 # ============ 文件上传接口 ============
@@ -531,6 +582,107 @@ def share_itinerary(token: str):
         "tips": item["tips"],
         "createdAt": item["createdAt"],
     }
+
+
+def _owned_itinerary(itinerary_id: int, user: dict) -> dict:
+    """行程归属校验: 不存在与非本人统一 404, 避免通过状态码探测他人行程"""
+    item = get_itinerary(itinerary_id)
+    if not item or item["userId"] != user["id"]:
+        raise HTTPException(status_code=404, detail="行程不存在")
+    return item
+
+
+@app.get("/itineraries/{itinerary_id}/map")
+def get_itinerary_map(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
+    """
+    行程地图数据(仅限本人): 把每天的条目解析为经纬度, 返回点位与按顺序连成的路径。
+    同一地点有缓存, 首次解析未定位过的地点会慢一些。
+    """
+    item = _owned_itinerary(itinerary_id, user)
+    return build_itinerary_map(item)
+
+
+@app.get("/itineraries/{itinerary_id}/map.png")
+def get_itinerary_map_png(itinerary_id: int, day: int | None = None,
+                          user: dict = Depends(auth.get_current_user)):
+    """行程静态路线图(仅限本人), 用于未配置前端 JS 地图密钥时的降级展示; day 为空表示全部天"""
+    if day is not None and not 1 <= day <= 30:
+        raise HTTPException(status_code=400, detail="day 取值范围为 1-30")
+    item = _owned_itinerary(itinerary_id, user)
+    png = static_map_png(item, day)
+    if not png:
+        raise HTTPException(status_code=404, detail="暂无可展示的行程地图")
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.get("/share/itinerary/{token}/map")
+def share_itinerary_map(token: str):
+    """分享页行程地图数据(免登录, 凭分享令牌访问)"""
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    return build_itinerary_map(item)
+
+
+@app.get("/share/itinerary/{token}/map.png")
+def share_itinerary_map_png(token: str, day: int | None = None):
+    """分享页静态路线图(免登录)"""
+    if day is not None and not 1 <= day <= 30:
+        raise HTTPException(status_code=400, detail="day 取值范围为 1-30")
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    png = static_map_png(item, day)
+    if not png:
+        raise HTTPException(status_code=404, detail="暂无可展示的行程地图")
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=300"})
+
+
+def _base_map_response(lng: float, lat: float, zoom: int, w: int, h: int) -> Response:
+    """行程底图统一响应: 参数约束交给 FastAPI Query 校验, 失败统一 502 方便前端重试"""
+    try:
+        png = static_base_png(lng, lat, zoom, w, h)
+    except Exception as e:
+        logger.warning(f"[map_base]底图生成失败: {e}")
+        raise HTTPException(status_code=502, detail="地图底图暂时无法加载，请稍后重试")
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
+@app.get("/itineraries/{itinerary_id}/map/base.png")
+def get_itinerary_map_base(
+    itinerary_id: int,
+    lng: float = Query(..., ge=-180, le=180),
+    lat: float = Query(..., ge=-85, le=85),
+    zoom: int = Query(..., ge=BASE_MAP_MIN_ZOOM, le=BASE_MAP_MAX_ZOOM),
+    w: int = Query(..., ge=64, le=BASE_MAP_MAX_SIZE),
+    h: int = Query(..., ge=64, le=BASE_MAP_MAX_SIZE),
+    user: dict = Depends(auth.get_current_user),
+):
+    """
+    行程地图底图(仅限本人): 前端未配置 JS API key 时, 用它在任意中心/缩放级别取底图,
+    点位与路线由前端按同一投影叠加, 从而支持拖动地图和缩放
+    """
+    _owned_itinerary(itinerary_id, user)
+    return _base_map_response(lng, lat, zoom, w, h)
+
+
+@app.get("/share/itinerary/{token}/map/base.png")
+def share_itinerary_map_base(
+    token: str,
+    lng: float = Query(..., ge=-180, le=180),
+    lat: float = Query(..., ge=-85, le=85),
+    zoom: int = Query(..., ge=BASE_MAP_MIN_ZOOM, le=BASE_MAP_MAX_ZOOM),
+    w: int = Query(..., ge=64, le=BASE_MAP_MAX_SIZE),
+    h: int = Query(..., ge=64, le=BASE_MAP_MAX_SIZE),
+):
+    """分享页地图底图(免登录, 凭分享令牌访问)"""
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    return _base_map_response(lng, lat, zoom, w, h)
 
 
 # ============ 上传文件访问接口 (同源托管) ============

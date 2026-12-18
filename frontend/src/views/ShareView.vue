@@ -21,8 +21,8 @@
       </div>
 
       <template v-else-if="itinerary">
-        <p class="share-intro">这份行程由柳州文旅智能体生成，可保存、打印或加入手机日历。</p>
-        <ItineraryCard :itinerary="itinerary" />
+        <p class="share-intro">这份行程由柳州文旅智能体生成，可切换地图查看路线，也可保存、打印或加入手机日历。</p>
+        <ItineraryCard :itinerary="itinerary" share-mode />
         <p class="share-foot">
           想去柳州玩？打开柳州文旅智能体，说出你的天数和偏好，即可获得专属行程。
         </p>
@@ -50,7 +50,9 @@ onMounted(async () => {
     return
   }
   try {
-    itinerary.value = await itineraryApi.share(token)
+    // 分享接口只返回行程内容, 地图接口需要令牌, 这里把 URL 上的令牌一起带上
+    const data = await itineraryApi.share(token)
+    itinerary.value = { ...data, shareToken: token }
   } catch (e) {
     error.value = e.message || '行程不存在'
   } finally {

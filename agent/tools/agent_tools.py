@@ -8,6 +8,7 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
 from rag.rag_service import RagSummarizeService
+from utils.amap_client import amap_request
 from utils.config_handler import agent_config
 from utils.file_reader import list_project_documents, read_project_document
 from utils.logger_handler import logger
@@ -22,24 +23,8 @@ def rag_summarize(query: str) -> str:
 
 
 def _amap_request(path: str, params: dict) -> dict:
-    """
-    调用高德 Web 服务接口(已开启数字签名校验):
-    参数按 key 名升序拼接, 末尾拼上私钥后取 md5 作为 sig
-    """
-    api_key = os.getenv("AMAP_API_KEY") or agent_config.get("amap_api_key", "")
-    private_key = os.getenv("AMAP_PRIVATE_KEY") or agent_config.get("amap_private_key", "")
-    if not api_key:
-        raise RuntimeError("未配置高德 API Key")
-
-    query = dict(params)
-    query["key"] = api_key
-    raw = "&".join(f"{k}={v}" for k, v in sorted(query.items())) + private_key
-    query["sig"] = hashlib.md5(raw.encode("utf-8")).hexdigest()
-
-    resp = requests.get(f"https://restapi.amap.com{path}", params=query, timeout=10).json()
-    if resp.get("status") != "1":
-        raise RuntimeError(f"高德接口返回异常: {resp.get('info')}")
-    return resp
+    """调用高德 Web 服务接口(已开启数字签名校验), 实现在 utils.amap_client"""
+    return amap_request(path, params)
 
 
 def _aqi_text(city: str) -> str:

@@ -69,6 +69,7 @@ pytest tests/test_compress.py -v
 环境变量：
 - `DASHSCOPE_API_KEY`：必设（ChatTongyi + DashScopeEmbeddings），沿用原项目环境配置即可
 - `AMAP_API_KEY` / `AMAP_PRIVATE_KEY`：可选，不设只影响 IP 定位工具，其余功能正常（高德控制台"Web服务"类型 key + 数字签名私钥）
+- `AMAP_JS_KEY` / `AMAP_JS_SECURITY_CODE`：可选，行程地图的矢量交互地图使用（高德"Web端(JS API)"类型 key + 安全密钥）。不配时自动使用后端底图 + 前端叠加的**可拖动底图**（按钮/双击/滚轮缩放，复用 `AMAP_API_KEY`）。本地启动时 `main.py` 会自动读取项目根目录 `.env`（已有环境变量优先，不覆盖），把这两个值写进 `.env` 即可，勿提交仓库
 - `BOCHA_API_KEY`：可选，联网搜索（`web_search` 工具）的博查密钥，不设则该工具返回"未配置"提示，其余功能不受影响
 
 联网搜索能力（2026-12 新增，`agent/tools/agent_tools.py`）：
@@ -170,6 +171,37 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 5. **原因用固定码，不用自由文本**：`utils/analytics.FEEDBACK_REASONS`（信息有误 / 资料里没有答案 / 信息过时 / 没回答我的问题 / 表达混乱）。自由文本只在 `comment` 里做补充，无法统计成分布。
 6. **导出的 `expected` 只是建议值**。用户的踩恰恰说明当前检索结果有问题，直接把它写成标准答案会把错误固化进评测集，所以每条都带 `needs_review`，必须人工核对后再用。
 7. 改反馈链路后回归：`pytest tests/test_feedback.py -v`；开发态新增了 `/messages` 代理，换端口调试时 `VITE_BACKEND` 覆盖即可。
+
+
+## 九、行程地图：地点定位与路线展示
+
+链路：行程卡片点「地图」→ `ItineraryMap.vue` 拉 `/itineraries/{id}/map`（分享页走 `/share/itinerary/{token}/map`）→ `utils/itinerary_geo.py` 按条目名解析经纬度（`place_geo_cache` 缓存）→ 前端按天显示编号标注、路线与地点清单。未配 JS key 时走 `ItineraryPanMap.vue`：后端按视野出纯底图，前端叠加标注/路线，**可拖动、可缩放**（按钮 / 双击 / 滚轮，移动端触屏拖动 + 按钮）。
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /config/map` | 公开 | 运行时下发高德 JS key / 安全密钥与底图可用性 |
+| `GET /itineraries/{id}/map` | 需登录且为本人 | 每天点位（坐标 / 未定位原因）与当天路线 |
+| `GET /itineraries/{id}/map/base.png?lng=&lat=&zoom=&w=&h=` | 需登录且为本人 | 按视野取纯底图（无标注，2 倍图，`zoom 3-18`、`w/h 64-1024`，超范围 422，上游失败 502） |
+| `GET /itineraries/{id}/map.png?day=` | 需登录且为本人 | 后端生成的整张静态路线图（旧降级产物，保留兼容；`day` 空为全部天） |
+| `GET /share/itinerary/{token}/map`、`/map/base.png`、`/map.png` | 免登录 | 分享页同款地图（凭令牌） |
+
+约定与坑：
+
+1. **零新增密钥**：地点解析、底图/路线图都复用已有高德「Web 服务」key（`AMAP_API_KEY` / `AMAP_PRIVATE_KEY`），坐标 GCJ-02。未配 JS key 时默认就是可拖动底图（`ItineraryPanMap.vue`），不再是一张不能动的图；另申请「Web 端(JS API)」key（`AMAP_JS_KEY` + `AMAP_JS_SECURITY_CODE`）后自动升级为高德 JS SDK 矢量地图（由 `/config/map` 下发，**不写进构建产物/仓库**，建议配域名白名单）；SDK 加载失败也会回落到可拖动底图。
+2. **名称匹配必须严格并做候选重排**（`_name_score` / `_pick_best_candidate`）：检索词与候选名按 完全相等 100 > 前缀+通用后缀 92 > ≥3字反包含 82 > ≥5字品牌包含/带行政区前缀 70–88 > 有序子序列 66+覆盖率 > 去通缀相等 60 打分，**文本检索取前 10 条与输入提示结果一起选最高分**，不再用首条命中。仅去通缀相等会接受近似但不同地点（「五星步行街」→「五星美食街」），必须让「五星商业步行街」以更高分胜出；前缀后接长商家名的「五星步行街美宿」只给 62 分。品类词被嵌在其他地名中（「水上公交」→「窑埠古镇水上公交码头」）直接拒绝，只有 ≥5 字品牌名或带省/市/区/县行政前缀的才允许包含匹配。
+2.1 **输入提示兜底**（`_search_inputtips`，`/v3/assistant/inputtips`）：POI 文本检索无匹配时调用，对俗称/长名称召回更准（「柳江音乐喷泉」文本检索 0 条，输入提示召回「柳江大型音乐喷泉」）；顺序为 POI 文本 → 输入提示 → 地理编码，各自独立捕异常。
+2.2 **地点清洗补动作后缀**：`南车渡码头坐水上公交` → `南车渡码头`（`坐/乘/搭 + 水上公交/游船/公交…` 被当动作后缀剥离）；清洗后仍是纯品类的「水上公交」不定位。
+2.3 **解析规则变更必须递增 `_CACHE_VERSION`**（当前 `v4`）：缓存键带版本前缀，改打分/清洗规则后旧缓存自动失效重算，否则旧错误结果（五星步行街→五星美食街）会永久生效。
+2.4 **行程提示词约束地点写法**（`prompts/itinerary_prompt.txt` emit_itinerary 条目）：景点/美食/住宿/体验的 title 必须是 search_places 能检索到的具体地点全名，禁止「螺蛳粉午餐」「本地牛杂火锅午餐」「酒店周边嗦粉早餐」「聚宝/凤张/西环肥仔就近选」这类品类/泛称/带选择的写法，备选写入 note；括号只放门票/时段说明，不放店名。
+2.5 **升级方向（尚未实现）**：酒店锚点（用住宿条目做中心，`/v3/place/around` 附近检索解决「酒店周边嗦粉」类）、关键词别名表/大模型查询改写、用户手动纠错回写高优先级别名、标注置信度与候选选择 UI、离线标注集评估精准率。
+3. **事务性条目不定位**：`normalize_place_name` 会去括号、餐次标签、动词前后缀；「返回酒店休息」「午餐」等泛称清洗后为空，标 `not_place` 不检索；多地点用 `—`/`→` 串联时只取第一个（「五星步行街—风情港宵夜」→ 五星步行街）。
+4. **缓存策略**：`place_geo_cache` 与聊天同库（`chat_history.DB_PATH`）。命中坐标永久有效；明确查无写 `miss`（7 天过期）；接口异常/限流不写缓存，下次重试；`ENGINE_RESPONSE_DATA_ERROR` 当作该接口无结果，不挡另一个接口兜底。
+5. **高德静态图参数坑**：`paths` 样式必须写满 5 段 `线宽,颜色,透明度,填充色(空),填充透明度`，少一段直接 `20003 UNKNOWN_ERROR`；markers 的 label 只支持英文/数字；`amap_request` 对限流码（10004/10019/10020/10021）退避重试，地点解析仍串行 0.35s 间隔防 QPS 超限。
+6. **分享页需补 token**：`/share/itinerary/{token}` 不返回 `shareToken`，`ShareView` 必须把路由里的 token 补进行程对象，否则地图组件拿不到令牌（实现时踩过）。
+7. **天颜色按完整行程天序号取**：后端 `DAY_COLORS` 与前端 `colorOf()` 同序；筛选单天时不能按过滤后的数组重新编号，否则 Day2 会显示成 Day1 的颜色。静态图与交互图每天编号都从 1 重新开始，清单/标注一致。
+8. **交互地图标注必须 `mapInstance.add(overlays)`**：`renderOverlays` 创建 `AMap.Marker` / `AMap.Polyline` 后只放进数组不会显示，需在循环结束先 `mapInstance.add(overlays)` 再 `setFitView`；换天重绘时先 `remove` 旧数组再 `add` 新数组。标注 DOM 由高德注入，样式放在非 scoped 的 `<style>` 块。
+9. **可拖动底图的投影（改 `ItineraryPanMap.vue` 必看）**：高德静态图 `zoom` 每级像素翻倍且比通用瓦片偏大一级，实测**世界像素 = `512 * 2^zoom`**（标准 Web Mercator，GCJ-02 直接投影）。`project/unproject` 常量 `TILE=512` 不能改；底图按容器宽高各外扩 110px（单边上限 1024）请求，所以拖动一小段不露底；拖动结束用「画布中心在底图上的像素 → 反算经纬度」重取底图，加载期间保留旧图+位移，新图 `onload` 后与标注/路线一起原子切换（避免闪跳）。同视野在 `static_base_png` 的 `lru_cache(96)` 命中，不重复耗额度；`requestView` 里同一 URL 在途时**不能**递增 `seq`（否则把在途请求作废会卡在加载中）。标注/路线由前端画在底图上，筛选某天时 `fitTarget()` 重新适配该天点位。
+10. 回归：`pytest tests/test_itinerary_map.py -v`（地点清洗、名称匹配、缓存、地图结构、静态图参数、底图参数与缓存）+ `tests/test_itinerary_update.py` / `test_feedback.py` / `test_analytics.py`；前端 `npm run build`。配好 JS key 后需实测交互地图（标注显示、拖动、缩放、弹卡、按天切换、分享页、移动端）。
 
 
 

@@ -30,6 +30,7 @@ export default defineConfig({
       '/chat': { target: BACKEND, bypass: htmlBypass },
       '/sessions': BACKEND,
       '/health': BACKEND,
+      '/config': BACKEND,
       '/admin': { target: BACKEND, bypass: htmlBypass },
       '/files': BACKEND,
       // 行程卡片详情与编辑(GET/PATCH /itineraries/{id})

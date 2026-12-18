@@ -16,6 +16,22 @@
         </p>
       </div>
       <div class="it-head-side">
+        <button
+          v-if="!editing"
+          class="it-mini it-map-toggle"
+          type="button"
+          :aria-pressed="viewMode === 'map'"
+          @click="toggleMap"
+        >
+          <svg v-if="viewMode === 'map'" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" stroke-linecap="round" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11z" stroke-linejoin="round" />
+            <circle cx="12" cy="10" r="2.6" />
+          </svg>
+          {{ viewMode === 'map' ? '行程' : '地图' }}
+        </button>
         <button v-if="editable && !editing" class="it-mini" type="button" @click="startEdit">
           编辑
         </button>
@@ -23,6 +39,9 @@
       </div>
     </div>
 
+    <ItineraryMap v-if="viewMode === 'map'" :itinerary="itinerary" :share="shareMode" />
+
+    <template v-if="viewMode === 'list'">
     <div v-for="(d, di) in view.days" :key="di" class="it-day">
       <div class="it-day-head">
         <span class="it-day-no">Day {{ d.day }}</span>
@@ -136,6 +155,7 @@
       ></textarea>
       <p v-else class="it-tips-body">{{ view.tips }}</p>
     </div>
+    </template>
 
     <div class="it-actions">
       <template v-if="editing">
@@ -166,11 +186,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { itineraryApi } from '../api'
+import ItineraryMap from './ItineraryMap.vue'
 
 const props = defineProps({
   itinerary: { type: Object, required: true },
   // 只有本人会话里的卡片可改; 分享页传 false, 保持只读
   editable: { type: Boolean, default: false },
+  // 分享页传 true: 地图走免登录分享令牌接口
+  shareMode: { type: Boolean, default: false },
 })
 const emit = defineEmits(['updated'])
 
@@ -184,6 +207,8 @@ const KIND_MAP = {
 }
 
 const editing = ref(false)
+// list: 行程列表; map: 路线地图(仅查看态可用)
+const viewMode = ref('list')
 const saving = ref(false)
 const draft = ref(null)
 const error = ref('')
@@ -251,11 +276,18 @@ function buildDraft(it) {
 }
 
 function startEdit() {
+  // 地图视图只读, 进入编辑先切回列表
+  viewMode.value = 'list'
   draft.value = buildDraft(props.itinerary)
   openMap.value = {}
   error.value = ''
   savedHint.value = false
   editing.value = true
+}
+
+function toggleMap() {
+  if (editing.value) return
+  viewMode.value = viewMode.value === 'map' ? 'list' : 'map'
 }
 
 function cancel() {
@@ -270,6 +302,7 @@ watch(
   () => props.itinerary?.id,
   () => {
     editing.value = false
+    viewMode.value = 'list'
     draft.value = null
     savedHint.value = false
     error.value = ''
@@ -643,6 +676,21 @@ async function copyShare() {
   flex-shrink: 0;
 }
 
+@media (max-width: 520px) {
+  /* 窄屏下标题与操作按钮分行, 避免标题被挤成三四个字一行 */
+  .it-head {
+    flex-wrap: wrap;
+  }
+
+  .it-head-side {
+    margin-left: auto;
+  }
+
+  .it-tag {
+    display: none;
+  }
+}
+
 .it-title {
   font-size: 15px;
   font-weight: 600;
@@ -672,6 +720,9 @@ async function copyShare() {
 }
 
 .it-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   color: var(--teal-700);
   background: #fff;
@@ -679,6 +730,12 @@ async function copyShare() {
   border-radius: 999px;
   padding: 3px 10px;
   transition: background 0.15s, border-color 0.15s;
+}
+
+.it-map-toggle[aria-pressed='true'] {
+  color: var(--water-deep);
+  background: #e3f1f1;
+  border-color: #b9d1d2;
 }
 
 .it-mini:hover {

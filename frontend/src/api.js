@@ -93,6 +93,14 @@ export const itineraryApi = {
     request(`/itineraries/${id}`, { method: 'PATCH', body: payload }),
   // 分享页: 凭令牌免登录访问
   share: (token) => request(`/share/itinerary/${encodeURIComponent(token)}`),
+  // 行程地图: 把条目解析为坐标(GCJ-02), 返回每天点位与路线
+  getMap: (id) => request(`/itineraries/${id}/map`),
+  shareMap: (token) => request(`/share/itinerary/${encodeURIComponent(token)}/map`),
+}
+
+export const mapApi = {
+  // 地图前端配置(是否配置 JS API key / 是否可用静态路线图)
+  config: () => request('/config/map'),
 }
 
 export const settingsApi = {
