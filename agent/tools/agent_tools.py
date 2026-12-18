@@ -282,6 +282,20 @@ class ItineraryDraft(BaseModel):
     tips: str = Field(default="", description="实用贴士: 住宿区域、总花费预估、天气提醒、备选方案")
 
 
+def _unescape_newlines(value):
+    """模型在长字符串里偶发把换行写成字面量 "\\n"(JSON 双重转义), 解析后留下反斜杠+n。
+    行程卡片里统一还原成真实换行, 避免前端把 \\n 原样显示出来。"""
+    if isinstance(value, str):
+        return (value.replace("\\r\\n", "\n")
+                     .replace("\\n", "\n")
+                     .replace("\\r", "\n"))
+    if isinstance(value, list):
+        return [_unescape_newlines(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _unescape_newlines(v) for k, v in value.items()}
+    return value
+
+
 @tool(args_schema=ItineraryDraft,
       description="把已经规划好的行程输出为结构化行程卡片, 供用户在界面上查看、导出 PDF 和分享。"
                   "只要形成了完整行程方案(一日或多日), 必须在回答末尾调用本工具一次, 把每天的时段安排按结构填好; "
@@ -303,7 +317,7 @@ def emit_itinerary(title: str, days: list, tips: str = "") -> str:
         ]
         normalized.append(d)
 
-    payload = {"title": title, "days": normalized, "tips": tips or ""}
+    payload = _unescape_newlines({"title": title, "days": normalized, "tips": tips or ""})
     logger.info(f"[emit_itinerary]生成行程卡片: {title}, {len(normalized)} 天")
     # 返回给模型的只是回执, 真正的数据在上层被截取
     return f"{ITINERARY_MARK}{_json.dumps(payload, ensure_ascii=False)}"

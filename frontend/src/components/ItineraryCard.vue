@@ -153,7 +153,12 @@
         maxlength="4000"
         placeholder="天气、预约、预算、备选方案…"
       ></textarea>
-      <p v-else class="it-tips-body">{{ view.tips }}</p>
+      <ul v-else class="it-tips-body">
+        <li v-for="(t, i) in tipLines" :key="i" class="it-tip">
+          <strong v-if="t.label" class="it-tip-label">{{ t.label }}：</strong>
+          <span class="it-tip-text">{{ t.text }}</span>
+        </li>
+      </ul>
     </div>
     </template>
 
@@ -225,6 +230,20 @@ const itemCount = computed(
 )
 // 卡片与日历共用同一套日期推导, 避免"卡片没日期、日历却排到某天"的错位
 const dayDates = computed(() => resolveDayDates())
+
+/** 贴士按行拆成独立条目: 冒号前的短标签(如"天气""闭馆提醒")单独加粗, 其余为正文 */
+const tipLines = computed(() => {
+  // 兼容旧数据里字面量 \n
+  const raw = String(view.value.tips || '').replace(/\\n/g, '\n')
+  return raw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const m = line.match(/^([^：:]{1,10})[：:]\s*(.+)$/)
+      return m ? { label: m[1], text: m[2] } : { label: '', text: line }
+    })
+})
 
 const edited = computed(
   () => !!props.itinerary.updatedAt && props.itinerary.updatedAt !== props.itinerary.createdAt
@@ -572,8 +591,20 @@ function buildPrintableHtml() {
     })
     .join('')
 
-  const tips = view.value.tips
-    ? `<section class="tips"><h3>实用贴士</h3><p>${escapeHtml(view.value.tips)}</p></section>`
+  const tipsLines = String(view.value.tips || '')
+    .replace(/\\n/g, '\n')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const tips = tipsLines.length
+    ? `<section class="tips"><h3>实用贴士</h3><ul>${tipsLines
+        .map((line) => {
+          const m = line.match(/^([^：:]{1,10})[：:]\s*(.+)$/)
+          return m
+            ? `<li><b>${escapeHtml(m[1])}：</b>${escapeHtml(m[2])}</li>`
+            : `<li>${escapeHtml(line)}</li>`
+        })
+        .join('')}</ul></section>`
     : ''
 
   return `<!DOCTYPE html>
@@ -592,11 +623,13 @@ function buildPrintableHtml() {
   td { padding: 6px 0; vertical-align: top; font-size: 12px; border-bottom: 1px dashed #eef3f1; }
   td.t { width: 54px; color: #0e7c6b; font-weight: 500; white-space: nowrap; }
   td.k { width: 48px; color: #6b7d78; }
-  .n { font-size: 13px; }
-  .d { color: #6b7d78; margin-top: 2px; }
-  .tips { background: #f5f8f6; border-radius: 8px; padding: 12px 14px; margin-top: 18px; }
-  .tips h3 { border: none; margin: 0 0 6px; }
-  .tips p { font-size: 12px; line-height: 1.7; margin: 0; color: #3c4b47; }
+  .n { font-size: 13px; font-weight: 600; }
+  .d { color: #566a71; margin-top: 2px; }
+  .tips { background: #f5f9f8; border: 1px solid #e4efec; border-radius: 8px; padding: 12px 14px; margin-top: 18px; }
+  .tips h3 { border: none; margin: 0 0 8px; font-size: 13px; font-weight: 700; }
+  .tips ul { list-style: none; margin: 0; padding: 0; }
+  .tips li { font-size: 12px; line-height: 1.75; margin: 2px 0; color: #3f5158; }
+  .tips b { color: #14211e; font-weight: 700; }
   @media print { body { margin: 0; } }
 </style>
 </head>
@@ -770,6 +803,7 @@ async function copyShare() {
 
 .it-day-theme {
   font-size: 13px;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -805,7 +839,7 @@ async function copyShare() {
   flex-shrink: 0;
   width: 44px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--teal-700);
   padding-top: 1px;
   font-variant-numeric: tabular-nums;
@@ -857,17 +891,18 @@ async function copyShare() {
 }
 
 .it-name {
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink);
   line-height: 1.5;
 }
 
 .it-detail {
   display: block;
-  font-size: 12px;
-  color: var(--muted);
+  font-size: 12.5px;
+  color: var(--ink-mid);
   margin-top: 2px;
-  line-height: 1.5;
+  line-height: 1.6;
 }
 
 /* ---------- 编辑态 ---------- */
@@ -1054,24 +1089,55 @@ async function copyShare() {
 
 .it-tips {
   margin: 10px 16px 0;
-  padding: 10px 12px;
-  background: #f7faf9;
+  padding: 12px 14px;
+  background: #f5f9f8;
+  border: 1px solid #e4efec;
   border-radius: 10px;
 }
 
 .it-tips-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--teal-700);
-  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--teal-900);
+  letter-spacing: 0.3px;
+  margin-bottom: 8px;
+}
+
+/* 标题前小色条，替代图标，保持克制 */
+.it-tips-title::before {
+  content: '';
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .it-tips-body {
+  list-style: none;
   margin: 0;
-  font-size: 12px;
-  line-height: 1.7;
-  color: #3c4b47;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.it-tip {
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink-soft);
   white-space: pre-wrap;
+}
+
+.it-tip-label {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.it-tip-text {
+  color: var(--ink-soft);
 }
 
 .it-actions {
