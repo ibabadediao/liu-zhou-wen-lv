@@ -97,9 +97,9 @@
               <summary>思考过程<span v-if="m.streaming && !m.content" class="thinking-live"> · 思考中…</span></summary>
               <div class="process-body">{{ m.process }}</div>
             </details>
-            <!-- 只有行程卡片、没有正文时不渲染空气泡 -->
+            <!-- 只有行程卡片/追问卡片、没有正文时不渲染空气泡; 追问的问题由卡片本身展示 -->
             <div
-              v-if="m.role === 'user' || m.content || (m.uploadedFiles && m.uploadedFiles.length) || m.streaming"
+              v-if="(m.role === 'user' || m.content || (m.uploadedFiles && m.uploadedFiles.length) || m.streaming) && !m.clarify"
               class="bubble"
             >
               <!-- 用户上传的文件列表 -->
@@ -131,6 +131,12 @@
               <p v-else class="plain">{{ m.content }}</p>
               <span v-if="m.streaming" class="caret"></span>
             </div>
+            <ClarifyCard
+              v-if="m.clarify"
+              :clarify="m.clarify"
+              :disabled="sending || i !== messages.length - 1"
+              @submit="(e) => submitClarify(m, e.text)"
+            />
             <ItineraryCard
               v-if="m.itinerary"
               :itinerary="m.itinerary"
@@ -138,9 +144,20 @@
               @updated="(data) => (m.itinerary = data)"
             />
 
-            <!-- 回答反馈: 只在回答完成后出现, 点击踩展开原因多选 -->
+            <!-- 回答中断/没有收到回复: 在最后一条用户消息(或失败的回答)下给出重试入口, 刷新后依然可用 -->
+            <div v-if="showRetry(m, i)" class="retry-bar">
+              <span class="retry-msg">{{ m.failed ? (m.error || '回答没有完成') : '还没有收到回答' }}</span>
+              <button type="button" class="retry-btn" :disabled="sending" @click="retryUser(m, i)">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                重新发送
+              </button>
+            </div>
+
+            <!-- 回答反馈: 只在回答完成后出现, 点击踩展开原因多选; 追问卡片不评价 -->
             <div
-              v-if="m.role === 'assistant' && !m.streaming && m.id && (m.content || m.itinerary)"
+              v-if="m.role === 'assistant' && !m.streaming && !m.clarify && m.id && (m.content || m.itinerary)"
               class="fb"
             >
               <div class="fb-row">
@@ -270,6 +287,7 @@ import { feedbackApi, sessionApi, streamChat, uploadFile } from '../api'
 import { auth, logout } from '../store/auth'
 import { renderMarkdown } from '../utils/markdown'
 import ItineraryCard from '../components/ItineraryCard.vue'
+import ClarifyCard from '../components/ClarifyCard.vue'
 
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']
 
@@ -459,18 +477,20 @@ async function removeSession(session) {
   }
 }
 
-async function send(text) {
-  const query = (typeof text === 'string' ? text : input.value).trim()
-  const filesReady = pendingFiles.value.filter((f) => !f.uploading)
-  const uploading = pendingFiles.value.some((f) => f.uploading)
+async function send(text, opts = {}) {
+  // 重试模式: 复用气泡里已有的用户消息(刷新后或刚失败时), 不再重复插入一条用户消息
+  const retryMsg = opts.retryMsg || null
+  const isRetry = !!retryMsg
+  const query = isRetry
+    ? (retryMsg.content || '').trim()
+    : (typeof text === 'string' ? text : input.value).trim()
+  const filesReady = isRetry ? [] : pendingFiles.value.filter((f) => !f.uploading)
+  const uploading = isRetry ? false : pendingFiles.value.some((f) => f.uploading)
   if (!query && filesReady.length === 0) return
   if (uploading) {
     showToast('文件还在上传中，请稍等')
     return
   }
-
-  input.value = ''
-  nextTick(resetTextarea)
 
   // 构建给后端的 uploaded_files 参数 (带 relative_path, 供后端落库持久化)
   const uploadedPayload = filesReady.map((f) => ({
@@ -491,30 +511,48 @@ async function send(text) {
     persistUrl: f.persistUrl,
   })))
 
-  messages.value.push({
-    role: 'user',
-    content: query || '（查看上传的文件）',
-    uploadedFiles: displayFiles,
-  })
+  let userMsg
+  if (isRetry) {
+    userMsg = retryMsg
+    userMsg.failed = false
+    userMsg.error = ''
+  } else {
+    input.value = ''
+    nextTick(resetTextarea)
+    userMsg = {
+      role: 'user',
+      content: query || '（查看上传的文件）',
+      uploadedFiles: displayFiles,
+      // 回答追问卡片时记住所回答的追问消息ID: 回答中断后重试仍能沿用原智能体
+      replyTo: opts.replyTo || null,
+    }
+    messages.value.push(userMsg)
+    // 清空 pendingFiles, 但保留 localUrl 让用户消息能继续展示图片
+    pendingFiles.value = []
+  }
+
   messages.value.push({ role: 'assistant', content: '', process: '', streaming: true })
   const target = messages.value[messages.value.length - 1]
-
-  // 清空 pendingFiles, 但保留 localUrl 让用户消息能继续展示图片
-  pendingFiles.value = []
 
   sending.value = true
   scrollToBottom()
 
   let raw = ''
+  // 本轮失败原因(额度用尽/超时/网络等): 展示在重试条上, 刷新或 toast 消失后仍可读
+  let errorInfo = null
 
   try {
     await streamChat({
       query,
       sessionId: currentId.value,
       uploadedFiles: uploadedPayload,
+      replyTo: opts.replyTo || userMsg.replyTo || null,
+      retryOf: isRetry ? userMsg.id || null : null,
       onEvent(event, data) {
         if (event === 'session') {
           currentId.value = data.session_id
+          // 落库后的用户消息ID: 回答中断后重试要对准同一条消息, 不能重复落库
+          if (!userMsg.id && data.user_message_id) userMsg.id = data.user_message_id
         } else if (event === 'chunk') {
           // kind: answer=最终回答正文 / thinking=思考过程 / demote=误发进回答的思考收回
           const kind = data.kind || 'answer'
@@ -533,14 +571,21 @@ async function send(text) {
           // 结构化行程卡片: 后端已落库并生成分享令牌, 直接挂到当前消息上渲染
           target.itinerary = data
           scrollToBottom()
+        } else if (event === 'clarify') {
+          // 向用户追问: 挂上追问卡片等用户点选/填写, 本轮回答到此结束
+          target.clarify = data
+          scrollToBottom()
         } else if (event === 'error') {
+          errorInfo = data
           showToast(data.message || '智能体执行出错')
         } else if (event === 'end') {
           const answer = data.answer || ''
           target.content = answer || raw
           // 后端下发的权威思考过程, 覆盖前端累积值, 避免流式期间的偏差
           if (data.process !== undefined) target.process = data.process
-          // 落库后的消息ID: 反馈按钮靠它定位, 没有它就点不了赞踩
+          // 追问卡片以 end 帧为准(含所属意图), 重复下发时保持一致
+          if (data.clarify) target.clarify = data.clarify
+          // 落库后的消息ID: 反馈按钮与追问卡片靠它定位
           if (data.message_id) target.id = data.message_id
           target.streaming = false
           scrollToBottom()
@@ -549,7 +594,10 @@ async function send(text) {
     })
 
     target.streaming = false
-    if (!target.content) target.content = '（服务暂时不可用，请稍后重试）'
+    // 没有任何正文/卡片: 说明本轮没有真正产出(超时/中断/服务异常), 标记失败以便重试
+    if (!target.content && !target.itinerary && !target.clarify) {
+      markTurnFailed(userMsg, target, errorInfo)
+    }
     await refreshSessions()
   } catch (e) {
     target.streaming = false
@@ -558,12 +606,70 @@ async function send(text) {
       return
     }
     showToast(e.message || '发送失败，请稍后重试')
-    if (!target.content) {
-      messages.value = messages.value.filter((m) => m !== target)
-    }
+    markTurnFailed(userMsg, target, errorInfo || { message: e.message || '' })
   } finally {
     sending.value = false
   }
+}
+
+/**
+ * 一轮对话没有产出时收尾:
+ * - 空的助手占位直接移除, 让最后一条回到用户消息, 便于点"重新发送"
+ * - 已有部分内容(未落库)则保留气泡并标记 failed, 在该气泡下也能重试
+ * - reason 为后端下发的失败原因, 挂在消息上供重试条持续展示
+ */
+function markTurnFailed(userMsg, target, errorInfo) {
+  const reason = (errorInfo && errorInfo.message) || ''
+  if (!target.id && !target.content && !target.itinerary && !target.clarify) {
+    const idx = messages.value.indexOf(target)
+    if (idx >= 0) messages.value.splice(idx, 1)
+  } else {
+    target.failed = true
+    target.error = reason
+  }
+  if (userMsg) {
+    userMsg.failed = true
+    userMsg.error = reason
+  }
+}
+
+// 哪些消息下方应展示"重新发送": 末尾未获回复的用户消息, 或标记失败的回答
+function retryContext(m, i) {
+  if (!m) return null
+  if (m.role === 'user' && i === messages.value.length - 1) {
+    return { userMsg: m }
+  }
+  if (m.role === 'assistant' && m.failed) {
+    const prev = messages.value[i - 1]
+    if (prev && prev.role === 'user') return { userMsg: prev }
+  }
+  return null
+}
+
+function showRetry(m, i) {
+  return !sending.value && !!retryContext(m, i)
+}
+
+async function retryUser(m, i) {
+  if (sending.value) return
+  const ctx = retryContext(m, i)
+  if (!ctx) return
+  // 失败的回答气泡先移除再重发, 避免出现两个回答气泡
+  if (m.role === 'assistant' && m.failed) {
+    const idx = messages.value.indexOf(m)
+    if (idx >= 0) messages.value.splice(idx, 1)
+  }
+  await send(ctx.userMsg.content, {
+    replyTo: ctx.userMsg.replyTo || null,
+    retryMsg: ctx.userMsg,
+  })
+}
+
+// 追问卡片提交: 把用户的选择作为一条新的用户消息发回, 并带上追问消息ID
+// (后端据此沿用提问的那个智能体, 不会把"两日游/带父母"误判成闲聊)
+async function submitClarify(m, text) {
+  if (!text || sending.value || !m.id) return
+  await send(text, { replyTo: m.id })
 }
 
 // ============ 回答反馈 ============
@@ -1167,6 +1273,51 @@ onMounted(async () => {
 .msg-file-meta span {
   font-size: 10.5px;
   color: var(--muted);
+}
+
+/* ============ 回答中断 / 重试 ============ */
+
+.retry-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-2);
+}
+
+.retry-msg {
+  flex: 1;
+  min-width: 0;
+}
+
+.retry-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+  border-radius: var(--r-pill);
+  transition: opacity var(--dur-1) ease;
+  cursor: pointer;
+}
+
+.retry-btn:hover:not(:disabled) {
+  opacity: 0.82;
+}
+
+.retry-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* ============ 回答反馈 ============ */

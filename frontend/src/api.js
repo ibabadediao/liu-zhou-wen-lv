@@ -163,56 +163,103 @@ export async function uploadFile(file) {
  * 流式对话: 用 fetch + ReadableStream 解析 SSE
  * (EventSource 不支持自定义请求体与 POST, 因此手写解析)
  */
-export async function streamChat({ query, sessionId, uploadedFiles, onEvent, signal }) {
+export async function streamChat({ query, sessionId, uploadedFiles, replyTo, retryOf, onEvent, signal }) {
   const body = { query, session_id: sessionId }
   if (uploadedFiles && uploadedFiles.length) {
     body.uploaded_files = uploadedFiles
   }
+  // 回答追问卡片时带上那轮追问的助手消息ID, 后端据此沿用原智能体
+  if (replyTo) {
+    body.reply_to = replyTo
+  }
+  // 重试"已落库但没收到回复"的用户消息: 后端复用它, 不重复落库
+  if (retryOf) {
+    body.retry_of = retryOf
+  }
+
+  // 空闲超时: 服务端每 10s 发一次 SSE 注释心跳, 45s 收不到任何字节视为连接已卡死,
+  // 主动 abort 让上层结束 loading 并展示"重新发送", 而不是无限转圈
+  const controller = new AbortController()
+  let idleTimer = null
+  const bump = () => {
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => controller.abort(), 45000)
+  }
+  const onOuterAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onOuterAbort, { once: true })
+  }
+  const timeoutError = () => {
+    const err = new Error('等待回答超时，请点击「重新发送」')
+    err.status = 0
+    err.code = 'TIMEOUT'
+    return err
+  }
+  bump()
+
   const res = await fetch('/chat', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal,
+    signal: controller.signal,
+  }).catch((e) => {
+    clearTimeout(idleTimer)
+    if (e?.name === 'AbortError') throw timeoutError()
+    throw e
   })
 
-  if (res.status === 401) {
-    const err = new Error('未登录或登录已过期')
-    err.status = 401
-    throw err
-  }
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.detail || `请求失败(${res.status})`)
-  }
+  try {
+    if (res.status === 401) {
+      const err = new Error('未登录或登录已过期')
+      err.status = 401
+      throw err
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new Error(data.detail || `请求失败(${res.status})`)
+    }
 
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    let idx
-    while ((idx = buffer.indexOf('\n\n')) !== -1) {
-      const frame = buffer.slice(0, idx)
-      buffer = buffer.slice(idx + 2)
-
-      let event = 'message'
-      let data = ''
-      for (const line of frame.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) data += line.slice(5).trim()
-      }
-      if (!data) continue
-
+    while (true) {
+      let chunk
       try {
-        onEvent(event, JSON.parse(data))
-      } catch {
-        // 单帧解析失败不影响后续帧
+        chunk = await reader.read()
+      } catch (e) {
+        if (e?.name === 'AbortError') throw timeoutError()
+        throw new Error('连接中断了，请点击「重新发送」')
+      }
+      const { value, done } = chunk
+      if (done) break
+      bump()
+      buffer += decoder.decode(value, { stream: true })
+
+      let idx
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const frame = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+
+        let event = 'message'
+        let data = ''
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim()
+          else if (line.startsWith('data:')) data += line.slice(5).trim()
+        }
+        if (!data) continue
+
+        try {
+          onEvent(event, JSON.parse(data))
+        } catch {
+          // 单帧解析失败不影响后续帧
+        }
       }
     }
+  } finally {
+    clearTimeout(idleTimer)
+    if (signal) signal.removeEventListener('abort', onOuterAbort)
   }
 }

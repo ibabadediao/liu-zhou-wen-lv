@@ -3,7 +3,7 @@
 > 更新日期：2026-10-26
 > 项目路径：`E:\学习资料\AI柳州文旅Agent`
 > 源项目（参考）：`e:\学习资料\AI大模型RAG智能体开发_Agent`（扫地机器人智能客服，gitee: wei-shengyou/agent-sweep-bot）
-> 领域资料：`E:\学习资料\柳州agent项目资料`（24 个 txt 已复制到本项目 `data\`；另有 `参考资料_PDF\` 4 个政府规划 PDF 未入库）
+> 领域资料：`E:\学习资料\柳州agent项目资料`（24 个 txt 已复制到本项目 `data\`；另有 `参考资料_PDF\` 4 个政府规划 PDF 未入库；2026-12-18 补充 11 篇 25–35 号 txt + 1 篇 PDF，现 `data\` 共 36 篇已全部入库）
 
 ---
 
@@ -39,7 +39,7 @@
 | `config/rag.yml` | 未改 | qwen3-max + text-embedding-v4 |
 | `tests/test_compress.py` | 改 | 改为 import MultiAgentService（原引用遗留 react_agent） |
 | `requirements.txt` | 新建 | streamlit/fastapi/uvicorn/langchain 全家桶/langgraph/dashscope/pypdf/pytest 等 |
-| `data\` | 24 个 txt | 01_城市概况 ~ 24_文化，与源资料逐字一致 |
+| `data\` | 36 篇文档（35 txt + 1 pdf） | 01_城市概况 ~ 24_文化（源资料逐字一致）+ 25~35 补充篇（2026-12-18）；`chat_history.db`、`uploads\` 为运行数据不是知识库源 |
 | 已删除 | — | `agent/react_agent.py`（遗留坏代码）、`prompts/main_prompt.txt`、`prompts/report_prompt.txt` |
 
 **验证结果**：9 个 py 文件 AST 语法通过；4 个 YAML 可解析；6 个提示词文件齐套；data 下 24 个 txt 在位；全项目无"扫地机器人/客服/旧 Mock 工具"残留引用。
@@ -50,7 +50,7 @@
 cd E:\学习资料\AI柳州文旅Agent
 pip install -r requirements.txt
 
-# 1. 重建知识库（24 txt 向量化，必须先做，需 DASHSCOPE_API_KEY）
+# 1. 重建知识库（data\ 下知识文档向量化，必须先做，需 DASHSCOPE_API_KEY）
 python rag/vector_store.py
 
 # 2. 启动 FastAPI（主入口）
@@ -81,7 +81,13 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 - **零新增依赖**：自实现 BM25 + 中文 bigram 分词，不装 jieba/rank_bm25，不改 requirements/Dockerfile。
 - BM25 索引随 `vector_store.version` 自动重建，知识库增删后立即跟上。
 - 「无命中」判定：向量分 ≥0.12 **或** BM25 强命中(≥6.5) 才放行，两路都弱判空 → 返回兜底话术且不调 LLM。阈值实测标定，见 `hybrid_retriever.py` 注释。
-- 检索评测：`python tests/eval_rag.py --show-fail`（40 条 golden set，对比纯向量与混合检索的 hit@k / recall@k / MRR）。**改切分、改 embedding、改检索参数后务必跑一次**。
+- 检索评测：`python tests/eval_rag.py --show-fail`（52 条 golden set，对比纯向量与混合检索的 hit@k / recall@k / MRR）。**改切分、改 embedding、改检索参数后务必跑一次**。
+
+知识库补充（2026-12-18，`data/25~35` 共 11 篇，入库 51 个新块，总块数 141，文档 36/36）：
+- 补的是原 24 篇覆盖为 0 的主题：洞穴遗址与溶洞（白莲洞/都乐岩）、城市公园与亲子场馆（园博园/雀儿山/科技馆/动物园/君武森林/303 观景）、奇石文化与工业文创（奇石馆/奇石节/柳空文创园/螺蛳粉产业园/卡乐星球/克里湾）、县域景点（三江鼓楼/风雨桥/丹洲/融安石门仙湖）、红色与乡村游（成团会议旧址/古砦/知青城/百朋荷苑/雨卜）、节庆日历（紫荆花季/三月三/多耶节/芦笙斗马节/金桔季等，**日期以当年官方公告为准**）、机场航班与旅游交通（白莲机场大巴时刻票价、高铁速查、旅游公交）、县域小吃（滤粉/铜瓢粑/油茶/酸鱼等）、商圈购物与旅游优惠（步行街/万达/万象城/一键游广西/桂票通）、四日五日与周边联游行程、温泉露营与民宿。
+- 入库方式：`KnowledgeBaseManager().ingest_pending()`（增量，按 `md5.txt` 去重；全量重建用 `python rag/vector_store.py`）。
+- 评测基线（52 条）：混合检索 Hit@4=100%、Recall=98.1%、MRR=0.933；纯向量 Hit=98.1%、Recall=96.2%、MRR=0.896。新增题 id 41–52 覆盖上述主题。
+- 仍未覆盖/建议下一步：实时票价与临时闭馆、当年节庆具体日期（需 `web_search`）、酒店具体房型价格、小众乡镇公交班次。
 
 可选扩展：4 个政府规划 PDF 想入库，直接拷进 `data\` 重跑 `python rag/vector_store.py`（md5.txt 自动去重）。
 
@@ -95,7 +101,8 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 6. **子图流式**：`graph.stream(..., subgraphs=True)` 且 config 必须透传给子 Agent，否则前端看不到思考/工具过程。
 7. **混合检索的两条路职责不同**：向量路负责「语义相关性判定 + 模糊表达」，BM25 路负责「专有名词精确匹配 + 提升排名」。**BM25 分值不可跨 query 比较**（长 query 天然更高，实测「股票市盈率」4.35 高于「文庙」3.13），所以 BM25 绝不能单独用来判空，只能作为向量门禁的补充放行条件。
 8. **RAG 链里不要串调试中间件**：`rag_service.__init_chain` 曾串过 `print_prompt`，导致每次检索把完整提示词（含用户问题）打进 stdout——污染日志、泄露隐私、拖慢首字。已移除，勿再加回。
-9. **改 RAG 相关代码后跑评测**：`python tests/eval_rag.py --show-fail`，确认 hit@k / MRR 不退化。当前基线（40 条）：混合检索 hit@4=100%、MRR=0.969。
+9. **改 RAG 相关代码后跑评测**：`python tests/eval_rag.py --show-fail`，确认 hit@k / MRR 不退化。当前基线（52 条）：混合检索 hit@4=100%、recall=98.1%、MRR=0.933。
+10. **新增知识文档走 `data\*.txt` + 入库 + 评测集补题三步**：只放文件不会进库，必须跑 `KnowledgeBaseManager().ingest_pending()`（或重建）；同时在 `tests/golden_set.json` 补对应问题，否则覆盖提升在评测上看不出来。文档里时效性内容（票价/时刻/节庆日期）要写明「以官方公告为准」。
 
 ## 五、验收样例（4 条意图各一条）
 
@@ -205,3 +212,72 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 
 
 
+
+
+## 十、决策前追问：ask_user 澄清卡片
+
+链路：`itinerary_agent` / `tour_agent` / `food_agent` 在需求缺关键信息或需要用户拍板时调 `ask_user` → 工具抛 `ClarifyRequested`(继承 `GraphBubbleUp`) 中止本轮 ReAct 循环 → `_make_agent_node` 捕获后回填带 `ASK_USER_MARK` 的 `AIMessage` → `execute_stream` 识别并 yield `("clarify", json)` 后立即结束 → `main.py` 发 `clarify` SSE、把追问文本落库为助手消息 `content` 并把卡片 JSON（含 `intent`）存 `messages.clarify_json`、`end` 帧带 `clarify` 与 `message_id` → 前端 `ClarifyCard.vue` 渲染选项/可多选/自填框 → 提交时把回答拼成一条用户消息发送并带 `reply_to` = 追问消息ID → 后端 `resolve_clarify_intent` 校验"本会话最新一条助手追问"后以 `forced_intent` 锁定原智能体，跳过路由分类。
+
+约定与坑：
+
+1. **`ask_user` 必须抛 `ClarifyRequested`（`GraphBubbleUp` 子类），不能只返回标记字符串**：ToolNode 对普通异常会转成"工具报错"ToolMessage 让模型继续；即使消费端见到标记就 `return`，LangGraph 节点线程仍会在后台继续调模型（实测会多调一次模型甚至继续排行程、白白消耗 token）。抛 `GraphBubbleUp` 由 ToolNode 原样冒泡，`_make_agent_node` 捕获后本轮彻底停止，不再调用模型。
+2. **追问标记消息由父图节点回填，`ns` 为空**：`execute_stream` 原来 `if not ns: continue` 会把它丢掉；必须在跳过前先识别父图 `AIMessage` 的 `ASK_USER_MARK` 标记，并补一条 `{"tool":"ask_user"}` trace。
+3. **`reply_to` 只认"本会话最新一条助手消息且带追问"**（`utils/chat_history.resolve_clarify_intent`），且必须在本次用户消息 `add_message` **之前**校验；过期卡片、非本人会话、用户消息一律返回 None，回退普通路由。前端也只在追问卡片位于会话最后一条时可作答，历史卡片置灰只读。
+4. **不用卡片、手打回答也要接得上**：`router_node` 会把紧邻的上一条助手文本（截断 600 字）连同用户最新输入交给分类器；`router_prompt.txt` 的「追问回答判定」要求沿用上一轮追问对应的意图（itinerary/tour_qa/food_qa），即使回答很短（"两日游""带父母"）。
+5. **落库内容与卡片 JSON 分工**：助手消息 `content` 是 `utils/clarify.py::clarify_as_text` 渲染的问题+选项文本（下一轮模型靠它理解用户在回答什么）；`clarify_json` 仅给前端恢复卡片（`{intro, questions:[{id,question,options,multiple,allowCustom}], intent}`）。前端在有 `m.clarify` 时隐藏普通气泡与反馈按钮。
+6. **模型输出不可信**：`normalize_clarify` 负责去空/去重/压平空白并限量（≤3 题、每题 ≤4 选项、问题 80 字、选项 16 字）；没有有效问题时不抛异常、返回提示让模型继续正常回答，绝不弹空卡片。
+7. **提示词约束**：`itinerary_prompt.txt`「行前问询与决策征询」规定必须追问的场景（只报"柳州几游"、天数有了但同行人/偏好全未知、多个合理方案需拍板）、不要追问的场景（信息已足够、纯细节咨询、"随便/直接安排"）、每轮 1-3 题且每题给 2-4 个短选项、调用 `ask_user` 后本轮立即结束不得同时 `emit_itinerary`、整段最多追问 2 轮；`tour_prompt.txt` / `food_prompt.txt` 只在推荐/挑选且缺关键偏好时按需问 1-2 题，门票/时间/历史/位置等事实问题直接答。
+8. 回归：`pytest tests/test_clarify.py -v`（清洗上限、文本渲染、旧库迁移、最新追问校验、流中止与 `forced_intent`、路由上下文、工具抛异常）+ `test_compress.py` / `test_itinerary_update.py` / `test_feedback.py` / `test_analytics.py`；前端 `npm run build`。
+
+
+## 十一、追问/回答卡死与刷新后重试修复
+
+问题：回答追问后偶发卡死（SSE 长时间无响应）；刷新后该条用户回答已落库但没有助手回复，追问卡片置灰为"已回答"，再次发送时被路由到闲聊或答非所问。
+
+根因：
+1. `ChatOpenAI` 与 DashScope 嵌入都没有超时配置（SDK 默认 300s 且带重试），检索接口挂起时整轮对话被无限阻塞。
+2. 用户消息没有持久化它回答的是哪张追问卡片（只有前端请求带 `reply_to`），刷新后重试缺上下文、无法锁定原智能体。
+3. `resolve_clarify_intent` 要求追问是"最后一条消息"，回答落库后（即使助手还没回复）就被判为过期。
+4. 前端没有失败态与重试入口；失败时助手占位被保留或消失，用户只能重新打字。
+
+修复与约定：
+1. **超时**：`model/factory.py` 给 `ChatOpenAI` 设 `timeout=LLM_TIMEOUT_SECONDS(默认60)`、`max_retries=LLM_MAX_RETRIES(默认1)`；嵌入改用 `TimeoutDashScopeEmbeddings`，直接向 DashScope SDK 传 `request_timeout=EMBEDDING_TIMEOUT_SECONDS(默认20)`、重试默认 1 次。RAG 工具抛错由 Agent 降级处理，不再拖死整轮。
+2. **流看门狗**（`utils/stream_guard.py`）：把 `service.execute_stream` 放到后台 daemon 线程消费；主线程每 `heartbeat=10s` 无事件就发 `: ping\n\n` SSE 注释心跳保活，超过总时限 `timeout`(默认 180s，环境变量 `CHAT_TURN_TIMEOUT` 可调) 抛 `TimeoutError`，`/chat` 统一走中断收尾：已生成片段仍落库并发 `end`，再发 `error`（超时文案提示点「重新发送」）。前端 `streamChat` 另设 45s 空闲超时（任何字节到达都会重置），断开/超时抛可读错误。
+3. **持久化追问关联**：`messages` 新增 `reply_to` 列（自动迁移；旧库中内容以 `（回答上面的问题）` 开头的用户消息按之前最近的 assistant 追问回填）。发追问回答时存 `reply_to`；`get_messages` 返回 `replyTo`。`resolve_clarify_intent` 改为"该追问之后没有更新的助手消息"即可有效——允许其后存在一条尚未获回复的用户回答，重试仍能锁定原意图；助手已产生新回答后旧卡片仍失效。
+4. **重试接口**：`ChatRequest` 新增 `retry_of`；`get_retryable_message` 仅接受"本会话最后一条且角色为用户"的消息。`/chat` 重试时复用该用户消息（不重复落库、埋点/消息ID一致），从库里 `reply_to` 恢复 `forced_intent`，并把该消息从 `history` 中剔除后由本轮重新追加，避免重复上下文；`session` 首帧新增 `user_message_id` 供前端定位。
+5. **前端**：`ChatView.vue` 在结尾无回复的用户消息或失败回答下渲染「重新发送」（`.retry-bar`），重试复用原用户消息对象和 `replyTo`；空的助手占位在失败时移除，保证"重新发送"出现在最后；`api.js` 的 `streamChat` 支持 `retryOf`。`submitClarify` 仍带 `replyTo` 提交。
+6. **路由兜底**：`_previous_assistant_text` 改为向前跳过连续用户消息取最近一条助手消息，用户中断后补发/重发回答仍能把追问上下文交给分类器；`chitchat_prompt.txt` 去掉"找专员/请重新发送"这类推诿话术，改为自然承接。
+7. 回归：`pytest tests/test_clarify.py tests/test_stream_guard.py -v`（`reply_to` 落库/回填、可重试消息判定、仅最新助手追问有效、看门狗心跳/超时/异常透传、路由上下文）+ `test_compress.py` / `test_itinerary_update.py` / `test_feedback.py` / `test_analytics.py`；假服务走通 `/chat`：追问 → 回答失败 → `retry_of` 重试恢复 `itinerary` 且用户消息不重复，挂起时收到 `: ping` 并按超时收尾留下可重试消息；真实模型两轮（追问 → 回答后生成行程）通过；`npm run build`。
+
+
+## 十二、追问维度扩充（预算等关键决策项）
+
+问题：追问只覆盖天数/同行人/兴趣，预算、住宿档次、出发交通、日期、忌口等会明显改变方案的维度经常漏问。
+
+调整：
+1. **上限 3→4 题**：`utils/clarify.py` 的 `MAX_QUESTIONS=4`；`AskUserArgs.questions` 与 `ask_user` 工具描述同步改为 1-4 个，并写明优先覆盖维度；前端 `ClarifyCard.vue` 按 `v-for` 动态渲染，无需改动。
+2. **`itinerary_prompt.txt`「行前问询与决策征询」重写**：
+   - 盘点清单 A→G：A 时间/日期、B 同行人（人数/老人小孩）、C 预算与住宿档次、D 兴趣偏好与必去/不去、E 节奏与体力、F 出发地与往返交通、G 场景补充（住宿区域、忌口辣度、特殊需求、夜游演出）；
+   - 必须追问场景新增「预算或住宿档次未提且会明显改变方案时，预算必须问」；
+   - 给出参考选项示例（人均预算：经济 500元内 / 舒适 500-1000元 / 品质 1000-2000元 / 预算充足 2000元+；住宿档次、同行人、兴趣、节奏、出发日期）；
+   - 第一轮优先覆盖天数/日期、同行人、预算、兴趣或节奏；第二轮补齐剩余关键项（仍限全程最多 2 轮），之后按合理默认并在贴士写明假设；用户说"随便/不限/你定"的维度不再重复问。
+3. **`tour_prompt.txt`**：重点维度扩为同行人体力、预算、兴趣、时间、出发交通 5 项，强调预算未知且涉及门票/体验/包车/住宿餐标时必须问，不得被其他维度挤掉；题数 1-4。
+4. **`food_prompt.txt`**：重点维度明确为口味忌口（辣度/酸笋/过敏）、人均预算（30元内 / 30-60元 / 60-100元 / 100元以上）、场合与人数（是否介意排队环境）；题数 1-3。
+5. 回归：`tests/test_clarify.py` 上限断言更新为 4 题并加入预算题用例；`pytest tests/test_clarify.py tests/test_stream_guard.py tests/test_compress.py tests/test_itinerary_update.py tests/test_feedback.py tests/test_analytics.py -q` → 68 passed, 1 skipped。真实模型验证：`帮我规划一下柳州两日游` 返回 4 题（日期/同行人/人均预算/兴趣）；`推荐几家柳州螺蛳粉店` 返回 3 题（辣度/酸笋/人均预算+场合）；`周末带爸妈去柳州玩，推荐去哪些景点` 与 `五一两个人去柳州玩，有什么好玩的推荐` 均含人均预算题。
+
+
+## 十三、模型额度耗尽 403 与错误提示分类
+
+现象：17:51–17:52 用户发送「哈哈哈」连续三次，界面提示「回答尚未完成」+「重新发送」，没有回答。
+
+原因（日志 `logs/agent_20261218_115301.log` 第 409/621/691/761 行及之后）：
+- 模型接口返回 `Error code: 403 - Free quota exhausted. To continue accessing the model on a paid basis, please add funds or disable the "use free tier only" mode in the management console.`
+- 当前 `config/rag.yml` 的 `chat_model_name: deepseek-v4.1-flash-1017`；`DASHSCOPE_API_KEY` 来自系统环境变量（`.env` 中未配置该键，`_load_dotenv` 不覆盖已存在环境变量）。
+- 旧代码把所有中断统一提示为「回答尚未完成，请点『重新发送』再试一次」，用户无法判断是额度/鉴权还是网络问题，反复重试（数据库消息 305–307 为三条无回复的「哈哈哈」）。
+- 处理方式：到阿里云百炼控制台充值、或关闭「仅使用免费额度」模式，或更换有额度的 `DASHSCOPE_API_KEY` 后重启后端（运行中的进程仍是 11:53 启动的旧代码，需重启才加载新改动）。
+
+代码改动：
+1. 新增 `utils/error_messages.py::classify_stream_error(exc)`：纯函数，按错误文本 + HTTP 状态码分类为 `quota / auth / rate_limit / timeout / network / server / unknown`，返回 `{code, retryable, message}`；额度耗尽与鉴权失败 `retryable=False`，文案给出明确下一步（充值/关闭免费额度模式/换 Key）。
+2. `main.py` 中断收尾改为 `err = classify_stream_error(e)`，`error` 帧下发 `{message, code, retryable}`，保留原有 `end` 帧与落库逻辑、`return` 位置不变。
+3. `frontend/src/views/ChatView.vue`：记录 `errorInfo`，`markTurnFailed(userMsg, target, errorInfo)` 把失败原因挂到消息上；重试条文字改为显示具体原因（无原因时回退「回答没有完成」），并保证长文案换行、按钮不挤压；重试开始时清空旧的 `error`。
+4. 测试：新增 `tests/test_error_messages.py`（7 个用例，覆盖 403 免费额度、纯文本额度、401/403 鉴权、429、TimeoutError、网络/503、未知兜底）；`pytest tests/test_error_messages.py tests/test_clarify.py tests/test_stream_guard.py -q` → 32 passed；`npm run build` 通过。

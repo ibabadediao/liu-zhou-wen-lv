@@ -4,18 +4,20 @@ import json
 
 from pydantic import BaseModel
 from langchain.agents import create_agent
-from langchain_core.messages import AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 
 from model.factory import chat_model
 from rag.rag_service import NO_HIT_MARK
+from utils.clarify import ClarifyRequested
 from utils.logger_handler import logger
 from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
                                  load_itinerary_prompt, load_chitchat_prompt, load_router_prompt)
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location,
                                       get_current_date, list_documents, view_document,
-                                      search_places, web_search, emit_itinerary, ITINERARY_MARK)
+                                      search_places, web_search, emit_itinerary, ITINERARY_MARK,
+                                      ask_user, ASK_USER_MARK)
 from agent.tools.middleware import monitor_tool, log_before_model
 
 # 携带的上下文记忆条数: 只取最近N条历史消息, 防止上下文过长
@@ -28,9 +30,10 @@ SUMMARY_PROMPT = """你是旅行顾问的对话记录员。请把下面的对话
 要求:
 1. 必须保留事实性信息: 出行日期与天数、同行人、出发城市、预算、兴趣偏好、已推荐的景点/美食/路线、已得出的结论
 2. 每条要点必须注明信息来源, 写清是"用户"说的还是"助手"说的, 例如"用户告知国庆节带父母出行3天", 严禁把用户陈述记成助手举例
-3. 丢弃寒暄、重复和无信息量的内容
-4. 用简洁的中文条目输出, 总长度不超过300字
-5. 只输出摘要本身, 不要任何开场白或解释
+3. 助手向用户提出的追问和用户给出的回答必须成对保留, 尤其是用户选择/确认过的偏好(如"用户选择两日游、慢节奏")
+4. 丢弃寒暄、重复和无信息量的内容
+5. 用简洁的中文条目输出, 总长度不超过300字
+6. 只输出摘要本身, 不要任何开场白或解释
 
 {conversation}
 """
@@ -40,9 +43,11 @@ class MultiAgentState(TypedDict):
     """多智能体全局状态:
     - messages: 对话历史, 带 add_messages 注解, 各节点返回的消息会追加进列表
     - intent: 路由结果, 不带注解, 谁返回就整体覆盖
+    - forced_intent: 用户在回答上轮追问时由上层锁定的意图, 非空时跳过路由分类
     """
     messages: Annotated[list[AnyMessage], add_messages]
     intent: str
+    forced_intent: str
 
 
 class RouterIntent(BaseModel):
@@ -63,12 +68,44 @@ NODE_TO_INTENT = {
 # ============ 路由节点: 用结构化输出做一次轻量意图分类 ============
 router_llm = chat_model.with_structured_output(RouterIntent)
 
+
+def _previous_assistant_text(messages: list) -> str:
+    """
+    取当前提问之前最近的一条助手消息文本(截断), 供路由判断用户是否在回答上一轮追问。
+    例如助手问过"打算玩几天"后用户只回"两日游，带爸妈", 没有上下文会被误判成闲聊。
+    向前跳过连续的用户消息: 上一轮回答中断后用户重发/补充回答时, 助手追问并不是紧邻的倒数第二条,
+    仍应把那张追问带进分类上下文, 否则"两日游"这类短回答会被当成新的闲聊。
+    """
+    for prev in reversed(messages[:-1]):
+        if isinstance(prev, dict):
+            role, content = prev.get("role", ""), prev.get("content", "")
+        else:
+            role, content = getattr(prev, "type", ""), getattr(prev, "content", "")
+        if role not in ("assistant", "ai"):
+            continue
+        text = content if isinstance(content, str) else _extract_text(content)
+        return (text or "").strip()[:600]
+    return ""
+
+
 def router_node(state: MultiAgentState):
-    last_user = state["messages"][-1].content
+    # 用户在回答上一轮追问卡片: 上层已校验并锁定原智能体, 不再多花一次分类调用
+    forced = state.get("forced_intent")
+    if forced in NODE_TO_INTENT.values():
+        logger.info(f"[router]沿用上一轮追问意图: {forced}")
+        return {"intent": forced}
+
+    messages = state["messages"]
+    last_user = messages[-1].content
+    context = _previous_assistant_text(messages)
+    payload = (
+        f"上一轮助手的话：{context}\n\n用户最新输入：{last_user}"
+        if context else last_user
+    )
     try:
         result = router_llm.invoke([
             ("system", load_router_prompt()),
-            ("user", last_user),
+            ("user", payload),
         ])
         logger.info(f"[router]意图分类结果: {result.intent}")
         return {"intent": result.intent}
@@ -89,14 +126,16 @@ _DOC_TOOLS = [list_documents, view_document]   # 所有子 Agent 共享的文档
 tour_agent = create_agent(
     model=chat_model,
     system_prompt=load_tour_prompt(),
-    tools=[rag_summarize, get_weather, get_user_location, search_places, web_search] + _DOC_TOOLS,
+    tools=[rag_summarize, get_weather, get_user_location, search_places, web_search,
+           ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
 food_agent = create_agent(
     model=chat_model,
     system_prompt=load_food_prompt(),
-    tools=[rag_summarize, get_user_location, search_places, web_search] + _DOC_TOOLS,
+    tools=[rag_summarize, get_user_location, search_places, web_search,
+           ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
@@ -104,7 +143,7 @@ itinerary_agent = create_agent(
     model=chat_model,
     system_prompt=load_itinerary_prompt(),
     tools=[rag_summarize, get_current_date, get_weather, get_user_location,
-           search_places, emit_itinerary] + _DOC_TOOLS,
+           search_places, emit_itinerary, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
@@ -122,7 +161,12 @@ def _make_agent_node(agent, name: str) -> Callable:
     否则子Agent内部的思考/工具步骤不会向上传播到父图的流式输出
     """
     def node(state: MultiAgentState, config):
-        result = agent.invoke({"messages": state["messages"]}, config=config)
+        try:
+            result = agent.invoke({"messages": state["messages"]}, config=config)
+        except ClarifyRequested as e:
+            # 追问: 子智能体在调用 ask_user 时已中止本轮循环(不会再调模型排行程),
+            # 这里把追问包成一条标记消息交回父图流, 由 execute_stream 识别并下发 clarify 事件
+            return {"messages": [AIMessage(content=f"{ASK_USER_MARK}{e.payload_json}")]}
         return {"messages": result["messages"]}
     node.__name__ = name
     return node
@@ -228,17 +272,19 @@ class MultiAgentService:
             return ""
 
     def execute_stream(self, query: str, history: list[dict] | None = None,
-                       file_context: str | None = None):
+                       file_context: str | None = None, forced_intent: str | None = None):
         """
         执行多智能体, 支持携带历史对话实现上下文记忆
         :param query: 当前用户输入
         :param history: 当前会话的历史消息列表, 格式 [{"role": "user"/"assistant", "content": xxx}, ...]
         :param file_context: 用户上传文件解析后的文本内容, 会作为额外上下文拼进 user message
+        :param forced_intent: 用户在回答上一轮追问时锁定的意图(如 itinerary), 传入则跳过路由分类
         :return: (kind, text) 二元组流
                  kind="answer"   最终回答正文(逐 token)
                  kind="thinking" 思考过程(模型前置规划 / 工具返回)
                  kind="demote"   修正帧: 之前误作为回答发出的文本其实是思考, 前端需收回
                  kind="itinerary" 行程卡片的结构化 JSON
+                 kind="clarify"  向用户追问的结构化 JSON(本轮到此暂停, 等待用户回答)
                  kind="trace"    内部埋点帧(意图/工具名/是否检索无命中), 只给上层统计, 不下发前端
         """
         # 把文件上下文拼进当前 user message, 让模型在回答时能看到
@@ -269,11 +315,23 @@ class MultiAgentService:
         thinking = False             # 当前消息是否已判定为"思考"(即发起了工具调用)
         intent_sent = False          # 意图只需要上报一次
 
+        initial_state: dict = {"messages": messages}
+        if forced_intent in NODE_TO_INTENT.values():
+            initial_state["forced_intent"] = forced_intent
+
         for ns, (chunk, _metadata) in self.graph.stream(
-            {"messages": messages}, stream_mode="messages", subgraphs=True
+            initial_state, stream_mode="messages", subgraphs=True
         ):
-            # ns 为空表示事件来自父图(含 router 的结构化分类输出), 不应展示给用户
+            # ns 为空表示事件来自父图(含 router 的结构化分类输出与子Agent节点回填的消息),
+            # 通常不应展示给用户; 唯一例外是追问标记消息(ask_user 结束时由节点回填),
+            # 以及强制锁定意图时的 trace 帧——所以先识别追问标记再跳过
             if not ns:
+                if isinstance(chunk, AIMessage):
+                    marker_text = _extract_text(chunk.content)
+                    if marker_text.startswith(ASK_USER_MARK):
+                        yield ("trace", json.dumps({"tool": "ask_user"}, ensure_ascii=False))
+                        yield ("clarify", marker_text[len(ASK_USER_MARK):])
+                        return
                 continue
 
             # 命名空间首段是子图节点名(带运行期 UUID 后缀), 据此反推本轮意图, 供问询埋点使用

@@ -164,6 +164,31 @@ def _init_db():
                 conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")
                 logger.info("[chat_history]messages 表已迁移: 新增 itinerary_id 列")
 
+            # 旧库迁移: 助手消息增加 clarify_json, 持久化"向用户的追问卡片"(问题/选项/所属意图),
+            # 刷新后仍可展示与作答; 所属意图用于把用户的简短回答路由回原智能体
+            if "clarify_json" not in msg_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN clarify_json TEXT")
+                logger.info("[chat_history]messages 表已迁移: 新增 clarify_json 列")
+
+            # 旧库迁移: 用户消息记录 reply_to(回答的是哪条追问), 回答中断/刷新后仍能锁定原智能体重试;
+            # 并按文本特征回填存量"（回答上面的问题）"用户消息, 让历史卡住的那轮也能重试
+            if "reply_to" not in msg_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")
+                conn.execute(
+                    """
+                    UPDATE messages SET reply_to = (
+                        SELECT MAX(a.id) FROM messages a
+                        WHERE a.session_id = messages.session_id
+                          AND a.role = 'assistant'
+                          AND a.clarify_json IS NOT NULL
+                          AND a.id < messages.id
+                    )
+                    WHERE role = 'user' AND reply_to IS NULL
+                      AND content LIKE '（回答上面的问题）%'
+                    """
+                )
+                logger.info("[chat_history]messages 表已迁移: 新增 reply_to 列")
+
             # 旧库迁移: 行程表增加 updated_at, 用于区分"模型生成"与"用户改过"的版本
             it_columns = [row["name"] for row in conn.execute("PRAGMA table_info(itineraries)")]
             if "updated_at" not in it_columns:
@@ -259,6 +284,7 @@ def get_messages(session_id: int) -> list[dict]:
         rows = conn.execute(
             """
             SELECT m.id, m.role, m.content, m.files_json, m.process, m.itinerary_id,
+                   m.clarify_json, m.reply_to,
                    i.title AS it_title, i.days_json, i.tips AS it_tips,
                    i.share_token, i.created_at AS it_created, i.updated_at AS it_updated,
                    f.rating AS fb_rating, f.reasons AS fb_reasons, f.comment AS fb_comment
@@ -281,6 +307,14 @@ def get_messages(session_id: int) -> list[dict]:
                     pass
             if row["process"]:
                 msg["process"] = row["process"]
+            if row["clarify_json"]:
+                try:
+                    msg["clarify"] = _json.loads(row["clarify_json"])
+                except Exception:
+                    pass
+            # 用户消息回答的是哪条追问: 刷新后聊天流结束在不完整状态时仍能带着它重试
+            if row["reply_to"]:
+                msg["replyTo"] = row["reply_to"]
             if row["itinerary_id"] and row["days_json"]:
                 msg["itinerary"] = _row_to_itinerary(row)
             if row["fb_rating"]:
@@ -427,7 +461,8 @@ def get_itinerary_by_token(token: str) -> dict | None:
 
 
 def add_message(session_id: int, role: str, content: str, files_json: str | None = None,
-                process: str | None = None, itinerary_id: int | None = None):
+                process: str | None = None, itinerary_id: int | None = None,
+                clarify_json: str | None = None, reply_to: int | None = None):
     """
     向指定会话追加一条消息, 同时刷新会话的更新时间;
     若会话还是默认标题且写入的是用户消息, 则自动用消息内容生成会话标题
@@ -437,15 +472,19 @@ def add_message(session_id: int, role: str, content: str, files_json: str | None
     :param files_json: 上传文件元信息的 JSON 字符串(仅用户消息可能有)
     :param process: 思考过程文本(仅助手消息可能有, 前端折叠展示)
     :param itinerary_id: 该消息产出的行程卡片ID(仅助手消息可能有)
+    :param clarify_json: 该消息发起的追问卡片 JSON(仅助手消息可能有)
+    :param reply_to: 用户消息回答的追问消息ID(仅用户消息可能有)
     :return: 新消息的ID(供问询埋点关联本轮提问)
     """
     conn = _connect()
     try:
         with conn:
             cursor = conn.execute(
-                "INSERT INTO messages(session_id, role, content, files_json, process, itinerary_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (session_id, role, content, files_json, process, itinerary_id, _now())
+                "INSERT INTO messages(session_id, role, content, files_json, process, "
+                "itinerary_id, clarify_json, reply_to, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, role, content, files_json, process, itinerary_id,
+                 clarify_json, reply_to, _now())
             )
 
             # 首条用户消息自动生成会话标题
@@ -480,6 +519,77 @@ def delete_session(session_id: int):
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         logger.info(f"[chat_history]会话{session_id}已删除")
+    finally:
+        conn.close()
+
+
+def resolve_clarify_intent(message_id: int, session_id: int,
+                           allowed_intents: set[str] | None = None) -> str | None:
+    """
+    校验用户回复的是一张"尚未被新助手回答覆盖"的最新追问, 是则返回追问所属意图(锁定原智能体)。
+
+    只认最新一条助手追问: 若其后已经有新的助手回答, 说明会话早已向前走, 这里返回 None
+    回退普通路由, 避免用户翻回旧卡片补交答案时被强行拉回旧智能体。
+    但允许其后存在一条尚未得到回复的用户回答: 回答中断(网络超时/刷新)后重试时,
+    该追问仍是最后一条助手消息, 需要继续锁定原意图, 不能因为用户消息已落库就失效。
+    非本会话、非助手消息、没有追问/意图一律返回 None。
+    """
+    import json as _json
+
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id, session_id, role, clarify_json FROM messages WHERE id = ?",
+            (message_id,),
+        ).fetchone()
+        if not row or row["session_id"] != session_id or row["role"] != "assistant":
+            return None
+        if not row["clarify_json"]:
+            return None
+
+        # 追问之后是否已有新的助手回答: 有则卡片已过期
+        newer_assistant = conn.execute(
+            "SELECT id FROM messages WHERE session_id = ? AND role = 'assistant' AND id > ? LIMIT 1",
+            (session_id, message_id),
+        ).fetchone()
+        if newer_assistant:
+            return None
+
+        try:
+            payload = _json.loads(row["clarify_json"])
+        except Exception:
+            return None
+        intent = payload.get("intent") if isinstance(payload, dict) else None
+        if not isinstance(intent, str) or not intent:
+            return None
+        if allowed_intents is not None and intent not in allowed_intents:
+            return None
+        return intent
+    finally:
+        conn.close()
+
+
+def get_retryable_message(message_id: int, session_id: int) -> dict | None:
+    """
+    取一条可以"重新发送"的用户消息: 必须是本会话最后一条消息且角色为用户。
+    只有其后没有任何助手回复(回答中断/超时)时才允许重试, 避免把已正常完成的提问重复发送。
+    :return: {"id", "content", "reply_to"} 或 None
+    """
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id, session_id, role, content, reply_to FROM messages WHERE id = ?",
+            (message_id,),
+        ).fetchone()
+        if not row or row["session_id"] != session_id or row["role"] != "user":
+            return None
+        latest = conn.execute(
+            "SELECT id FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if not latest or latest["id"] != message_id:
+            return None
+        return {"id": row["id"], "content": row["content"], "reply_to": row["reply_to"]}
     finally:
         conn.close()
 

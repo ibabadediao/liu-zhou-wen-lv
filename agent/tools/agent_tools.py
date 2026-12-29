@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from datetime import datetime
 from typing import Literal
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from rag.rag_service import RagSummarizeService
 from utils.amap_client import amap_request
+from utils.clarify import ClarifyRequested, normalize_clarify
 from utils.config_handler import agent_config
 from utils.file_reader import list_project_documents, read_project_document
 from utils.logger_handler import logger
@@ -323,9 +325,64 @@ def emit_itinerary(title: str, days: list, tips: str = "") -> str:
     return f"{ITINERARY_MARK}{_json.dumps(payload, ensure_ascii=False)}"
 
 
+# ============ 向用户追问(决策前征询意见) ============
+# 与 ITINERARY_MARK 同类: 工具返回值带此标记, execute_stream 识别后作为 clarify 事件下发并暂停本轮,
+# 等待用户点选/填写回答, 再把回答作为下一条用户消息继续处理
+ASK_USER_MARK = "__ASK_USER__"
+
+
+class AskQuestion(BaseModel):
+    """一个要向用户确认的问题"""
+    question: str = Field(description="问题本身，口语化、具体，不超过 40 字，如「你打算在柳州玩几天？」")
+    options: list[str] = Field(
+        default_factory=list,
+        description="2-4 个简短、互斥的候选选项，每项不超过 12 字，如 ['一日游','两日游','三日游']；"
+                    "开放式问题可留空",
+    )
+    multiple: bool = Field(default=False, description="用户是否可多选（如兴趣偏好），默认单选")
+    allow_custom: bool = Field(default=True, description="除选项外是否允许用户自行填写回答")
+
+
+class AskUserArgs(BaseModel):
+    """向用户发起追问的结构化参数"""
+    intro: str = Field(default="", description="一句引导语，说明为什么问这些，不超过 50 字")
+    questions: list[AskQuestion] = Field(
+        description="1-4 个真正影响决策的问题，按优先级覆盖用户还没说过的关键维度"
+                    "（时间/天数、同行人、预算与住宿档次、兴趣偏好、节奏体力、出发交通、忌口等）；"
+                    "用户已经说过的信息不要重复问"
+    )
+
+
+@tool(args_schema=AskUserArgs,
+      description="当用户需求还缺少关键信息、或存在需要用户拍板的取舍时，向用户发起 1-4 个带选项的追问，"
+                  "把意见交给用户决定。调用后本轮对话立即暂停并弹出追问卡片，收到用户回答后再继续规划或推荐。"
+                  "优先补齐会影响方案的关键维度：时间/天数、同行人、预算与住宿档次、兴趣偏好、节奏体力、"
+                  "出发城市与交通、忌口等；用户已说过的不要再问。"
+                  "信息已经足够、或用户明确说不用问/直接安排时不要调用；不要用本工具做无信息量的寒暄。")
+def ask_user(intro: str = "", questions: list | None = None) -> str:
+    """
+    把追问整理成结构化数据交给上层渲染成卡片。
+    抛出 ClarifyRequested(GraphBubbleUp) 中止本轮 ReAct 循环, 由节点捕获后作为 clarify 事件下发;
+    清洗后无有效问题时返回普通提示, 让模型继续正常回答。
+    """
+    payload = normalize_clarify(intro, questions or [])
+    if not payload:
+        return "追问内容无效(没有问题或问题为空), 未向用户展示。请直接用已有信息继续回答，不要再次调用本工具。"
+
+    logger.info(f"[ask_user]发起追问: {len(payload['questions'])} 个问题")
+    raise ClarifyRequested(json.dumps(payload, ensure_ascii=False))
+
+
 if __name__ == "__main__":
     print(get_current_date.invoke({}))
     print(get_weather.invoke({"city": "柳州"}))
     print(get_user_location.invoke({}))
     print(search_places.invoke({"keyword": "螺蛳粉", "city": "柳州"}))
     print(web_search.invoke({"query": "柳州 2026 水上狂欢节 时间"}))
+    print(ask_user.invoke({
+        "intro": "先确认两个问题，帮你把行程排得更合身",
+        "questions": [
+            {"question": "打算玩几天？", "options": ["一日游", "两日游", "三日游"]},
+            {"question": "和谁一起？", "options": ["独自", "朋友/情侣", "带父母", "带孩子"]},
+        ],
+    }))

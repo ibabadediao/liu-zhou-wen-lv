@@ -44,7 +44,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from agent.multi_agent import MultiAgentService
+from agent.multi_agent import MultiAgentService, NODE_TO_INTENT
 from rag.kb_manager import KnowledgeBaseManager
 from utils import auth
 from utils.chat_history import (
@@ -57,16 +57,21 @@ from utils.chat_history import (
     get_itinerary_by_token,
     get_messages,
     get_query_analytics,
+    get_retryable_message,
     get_session,
     get_stats,
     list_sessions,
     log_query,
+    resolve_clarify_intent,
     save_feedback,
     save_itinerary,
     update_itinerary,
 )
 from utils.analytics import FEEDBACK_REASONS, normalize_reasons
 from utils.amap_client import amap_configured
+from utils.clarify import clarify_as_text
+from utils.error_messages import classify_stream_error
+from utils.stream_guard import HEARTBEAT_TAG, iter_with_watchdog
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
 from utils.itinerary_geo import (
     BASE_MAP_MAX_SIZE,
@@ -114,6 +119,12 @@ class ChatRequest(BaseModel):
     # 用户上传并解析过的文件: [{name, content, file_type}]
     # 前端上传后把解析结果(文本)直接带过来, 后端不再重复解析
     uploaded_files: list[dict] | None = None
+    # 用户是在回答某条追问卡片时, 带上那张追问的助手消息ID:
+    # 后端据此把本轮锁定到原智能体, 避免"两日游""带父母"这种简短回答被路由到闲聊
+    reply_to: int | None = None
+    # 重试一条"已落库但没有收到助手回复"的末尾用户消息(超时/断线后刷新或点击重发):
+    # 后端复用该消息而非重复插入, 并按其 reply_to 恢复追问意图
+    retry_of: int | None = None
 
 
 class RegisterRequest(BaseModel):
@@ -302,6 +313,21 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
     4. uploaded_files 里的文件解析文本会作为额外上下文拼进 user message
     """
     query = req.query.strip()
+    # 会话归属先校验(重试场景也需要在落库/组装上下文前确认是本会话)
+    if req.session_id is not None:
+        _assert_owned_session(req.session_id, user)
+
+    # 重试: 仅当 retry_of 是本会话最后一条用户消息(其后没有任何助手回复)时才复用,
+    # 否则忽略并按普通新消息处理, 避免客户端误传导致重复发送历史问答
+    retry_msg = None
+    if req.session_id is not None and req.retry_of is not None:
+        retry_msg = get_retryable_message(req.retry_of, req.session_id)
+        if retry_msg:
+            query = (retry_msg.get("content") or "").strip()
+            logger.info(f"[chat]重试未完成的用户消息 {retry_msg['id']}")
+        else:
+            logger.info(f"[chat]retry_of={req.retry_of} 非末尾未答用户消息, 忽略重试标记")
+
     if not query and not req.uploaded_files:
         raise HTTPException(status_code=400, detail="query 或上传文件不能为空")
 
@@ -325,9 +351,28 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         session_id = create_session(user_id=user["id"], title=title)
         history: list[dict] = []
     else:
-        _assert_owned_session(req.session_id, user)
         session_id = req.session_id
         history = get_messages(session_id)
+        if retry_msg:
+            # 那条待重试的用户消息已在历史末尾, 去掉它再由 execute_stream 作为本轮提问追加,
+            # 既不算重复上下文, 也不会在数据库里插入两条相同的回答
+            history = [m for m in history if m.get("id") != retry_msg["id"]]
+
+    # 用户回答的是上一轮追问卡片: 校验"尚未被新助手回答覆盖的最新追问"后锁定原子智能体。
+    # 必须在本次用户消息落库之前校验。重试场景从原用户消息保存的 reply_to 恢复追问意图,
+    # 这样刷新后再次发送仍沿用原智能体, 不会把"两天、带父母"错路由到闲聊。
+    forced_intent = None
+    reply_to_id = req.reply_to
+    if reply_to_id is None and retry_msg:
+        reply_to_id = retry_msg.get("reply_to")
+    if reply_to_id is not None and req.session_id is not None:
+        forced_intent = resolve_clarify_intent(
+            reply_to_id, session_id, set(NODE_TO_INTENT.values())
+        )
+        if forced_intent:
+            logger.info(f"[chat]回复追问消息 {reply_to_id}, 沿用意图: {forced_intent}")
+        else:
+            logger.info(f"[chat]reply_to={reply_to_id} 非最新追问, 按普通消息路由")
 
     # 滚动摘要压缩: 超过阈值时把旧消息压成摘要(system消息), 缓存按会话隔离复用
     cache = summary_caches.setdefault(session_id, {"summary": None, "count": 0})
@@ -362,15 +407,23 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         if meta_list:
             files_json = json.dumps(meta_list, ensure_ascii=False)
 
-    user_message_id = add_message(session_id, "user", display_query, files_json=files_json)
+    if retry_msg:
+        # 重试复用原用户消息: 不重复落库, 也保证消息ID与埋点/重试入口一致
+        user_message_id = retry_msg["id"]
+    else:
+        user_message_id = add_message(
+            session_id, "user", display_query, files_json=files_json,
+            reply_to=reply_to_id if forced_intent else None,
+        )
 
     def event_stream():
         started = time.perf_counter()
         # 本轮埋点: 意图由子图命名空间反推, 工具名与"检索无命中"由 trace 帧累积
         trace = {"intent": None, "no_hit": False, "tools": []}
 
-        # 首帧先告知会话ID, 前端保存后后续请求携带以维持上下文
-        first_frame = {"session_id": session_id}
+        # 首帧先告知会话ID与落库后的用户消息ID: 前者供后续请求携带,
+        # 后者让前端在回答中断后能定位"未获回复的那条消息"并一键重试
+        first_frame = {"session_id": session_id, "user_message_id": user_message_id}
         if req.uploaded_files:
             first_frame["uploaded_names"] = [f.get("name") for f in req.uploaded_files]
         yield _sse("session", first_frame)
@@ -378,10 +431,20 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         process_parts: list[str] = []   # 思考过程(前置规划 + 工具返回), 折叠展示
         answer_parts: list[str] = []    # 最终回答正文
         itinerary_id = None             # 本轮产出的行程卡片ID(若有)
+        clarify_payload = None          # 本轮发起的追问卡片(若有): 等待用户回答
         try:
             try:
-                stream = service.execute_stream(query, history, file_context=file_context)
-                for kind, text in stream:
+                # 看门狗: 任何工具/模型调用挂起都不会让 SSE 无限卡住。
+                # 空闲期产出注释心跳保活; 超过总时限抛 TimeoutError 走下面统一的中断收尾,
+                # 前端据此结束 loading 并给出"重新发送"入口
+                stream_factory = lambda: service.execute_stream(
+                    query, history, file_context=file_context, forced_intent=forced_intent
+                )
+                for kind, text in iter_with_watchdog(stream_factory):
+                    if kind == HEARTBEAT_TAG:
+                        # SSE 注释帧: 前端解析器自动忽略, 只用于保活与重置空闲超时
+                        yield ": ping\n\n"
+                        continue
                     if kind == "thinking":
                         process_parts.append(text)
                     elif kind == "demote":
@@ -422,11 +485,24 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
                         except Exception as e:
                             logger.error(f"[chat]行程卡片保存失败, 降级为纯文本: {e}")
                         continue
+                    elif kind == "clarify":
+                        # 向用户追问: 带上提出追问的意图(下一轮锁定原智能体用), 以独立事件下发;
+                        # 追问文本在 end 帧/落库内容里, 不计入回答正文
+                        try:
+                            data = json.loads(text)
+                        except Exception as e:
+                            logger.error(f"[chat]追问数据解析失败: {e}")
+                            continue
+                        data["intent"] = trace.get("intent")
+                        clarify_payload = data
+                        yield _sse("clarify", data)
+                        continue
                     else:
                         answer_parts.append(text)
                     yield _sse("chunk", {"text": text, "kind": kind})
             except Exception as e:
-                # 网络瞬断/模型超时等: 已有片段仍落库 + 正常发 end, 前端至少能看到已生成的内容
+                # 网络瞬断/模型超时/看门狗超时等: 已有片段仍落库 + 正常发 end, 前端至少能看到已生成的内容;
+                # 完全没有产出时前端会移除空的助手占位, 在最后一条用户消息下给出"重新发送"
                 logger.error(f"[chat]对话执行中断: {e}", exc_info=True)
                 partial = "".join(answer_parts).strip()
                 process_text = "".join(process_parts).strip()
@@ -437,23 +513,38 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
                                        "message_id": partial_id})
                 else:
                     yield _sse("end", {"answer": "", "process": process_text})
-                yield _sse("error", {"message": "回答尚未完成，请稍后再问一次"})
+                err = classify_stream_error(e)
+                yield _sse("error", {
+                    "message": err["message"],
+                    "code": err["code"],
+                    "retryable": err["retryable"],
+                })
                 return
 
             # 逐token流式下最终回答由 answer 片段拼接而成, 落库供下轮作为历史
             answer = "".join(answer_parts).strip()
             process_text = "".join(process_parts).strip()
-            # 只有卡片没有文字时也要落库, 否则刷新后卡片会丢失
+            if clarify_payload:
+                # 追问消息的正文用问题文本落库: 刷新后卡片可恢复, 下一轮模型也能看懂用户在回答什么
+                answer = clarify_as_text(clarify_payload)
+            # 只有卡片/追问没有文字时也要落库, 否则刷新后会丢失
             message_id = None
             if answer or itinerary_id:
-                message_id = add_message(session_id, "assistant", answer, process=process_text,
-                                         itinerary_id=itinerary_id)
-            # message_id 回传前端: 反馈按钮要靠它定位到底是哪条回答
+                message_id = add_message(
+                    session_id, "assistant", answer, process=process_text,
+                    itinerary_id=itinerary_id,
+                    clarify_json=(json.dumps(clarify_payload, ensure_ascii=False)
+                                  if clarify_payload else None),
+                )
+            # message_id 回传前端: 反馈按钮/追问卡片都靠它定位这条助手消息
             yield _sse("end", {"answer": answer, "process": process_text,
-                               "message_id": message_id})
+                               "message_id": message_id,
+                               "clarify": clarify_payload})
         finally:
             # 无论正常结束、异常还是客户端中途断开, 都把本轮提问记进埋点, 保证统计不丢样本
             answer_text = "".join(answer_parts).strip()
+            if clarify_payload:
+                answer_text = clarify_as_text(clarify_payload)
             # 缺口分级: 检索完全落空最确定; 回答里自认"资料未包含/无法据此"算疑似,
             # 这类问题检索往往返回了不相关资料, 只靠检索状态识别不到, 必须看回答措辞
             if trace["no_hit"]:

@@ -6,6 +6,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langgraph.types import Command
+from utils.clarify import ClarifyRequested
 from utils.logger_handler import logger
 
 @wrap_tool_call
@@ -24,6 +25,10 @@ def monitor_tool(
         res = handler(request)   # 调用工具函数，返回结果
         logger.info(f"[tool_monitor]工具{request.tool_call['name']}调用成功")
         return res
+    except ClarifyRequested:
+        # 追问是主动暂停等待用户回答, 不是工具失败
+        logger.info(f"[tool_monitor]工具{request.tool_call['name']}发起追问, 本轮暂停等待用户回答")
+        raise
     except Exception as e:
         logger.error(f"[tool_monitor]工具{request.tool_call['name']}调用失败，错误信息：{e}")
         raise e # 抛出异常，让调用者处理
