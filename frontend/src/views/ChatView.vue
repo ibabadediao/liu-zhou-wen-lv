@@ -258,6 +258,7 @@
             ref="textarea"
             v-model="input"
             rows="1"
+            :maxlength="MAX_QUERY_CHARS"
             :placeholder="pendingFiles.length ? `已选 ${pendingFiles.length} 个文件，可选输入问题…` : '问问柳州怎么玩、螺蛳粉哪家强…'"
             @keydown.enter.exact.prevent="send()"
             @input="autoGrow"
@@ -270,7 +271,10 @@
             </svg>
           </button>
         </div>
-        <p class="footnote">Enter 发送 · Shift + Enter 换行 · 支持 PDF / Word / TXT / 图片（拖拽也可上传）</p>
+        <p class="footnote">
+          Enter 发送 · Shift + Enter 换行 · 支持 PDF / Word / TXT / 图片（最多 {{ MAX_FILES }} 个）
+          <span class="char-count" :class="{ limit: input.length >= MAX_QUERY_CHARS }">{{ input.length }}/{{ MAX_QUERY_CHARS }}</span>
+        </p>
       </footer>
 
       <transition name="fade">
@@ -331,6 +335,11 @@ const fileInput = ref(null)
 
 // 待发送的文件列表: 已上传到后端解析, 等用户点发送时一并提交
 const pendingFiles = ref([])
+
+// 入参上限: 与后端 utils/chat_limits.py 保持一致。前端只做提前提示与输入限制,
+// 真正的校验与拒绝以服务端为准(直接调接口也会被拦)
+const MAX_QUERY_CHARS = 4000
+const MAX_FILES = 5
 
 // 点踩原因: 与后端 utils/analytics.FEEDBACK_REASONS 一一对应。
 // 固定选项才能统计成分布, 自由文本只作补充说明。
@@ -420,6 +429,10 @@ function removePendingFile(idx) {
 }
 
 async function _uploadOne(file) {
+  if (pendingFiles.value.length >= MAX_FILES) {
+    showToast(`一次最多上传 ${MAX_FILES} 个文件`)
+    return
+  }
   // 上传成功前用 blob URL 做即时预览 (上传完成后替换为后端持久化 URL)
   const localUrl = isImageName(file.name) ? URL.createObjectURL(file) : null
   const placeholder = {
@@ -487,6 +500,14 @@ async function send(text, opts = {}) {
   const filesReady = isRetry ? [] : pendingFiles.value.filter((f) => !f.uploading)
   const uploading = isRetry ? false : pendingFiles.value.some((f) => f.uploading)
   if (!query && filesReady.length === 0) return
+  if (query.length > MAX_QUERY_CHARS) {
+    showToast(`问题过长，最多 ${MAX_QUERY_CHARS} 字，请精简后再发送`)
+    return
+  }
+  if (filesReady.length > MAX_FILES) {
+    showToast(`一次最多上传 ${MAX_FILES} 个文件`)
+    return
+  }
   if (uploading) {
     showToast('文件还在上传中，请稍等')
     return
@@ -1691,6 +1712,15 @@ onMounted(async () => {
   text-align: center;
   font-size: 11px;
   color: var(--faint);
+}
+
+.footnote .char-count {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.footnote .char-count.limit {
+  color: #b4472b;
 }
 
 /* ============ 提示 ============ */

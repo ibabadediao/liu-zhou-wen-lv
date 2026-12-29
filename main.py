@@ -40,8 +40,9 @@ def _load_dotenv(path: Path) -> None:
 _load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -70,6 +71,13 @@ from utils.chat_history import (
 )
 from utils.analytics import FEEDBACK_REASONS, normalize_reasons
 from utils.amap_client import amap_configured
+from utils.body_limit import BodySizeLimitMiddleware
+from utils.chat_limits import (
+    MAX_BODY_BYTES,
+    MAX_FILE_CHARS,
+    ChatRequestError,
+    validate_chat_payload,
+)
 from utils.clarify import clarify_as_text
 from utils.error_messages import classify_stream_error
 from utils.stream_guard import HEARTBEAT_TAG, iter_with_watchdog
@@ -93,6 +101,14 @@ from utils import settings_manager
 
 app = FastAPI(title="柳州文旅智能体", description="景点咨询 / 美食推荐 / 行程规划 多智能体服务")
 
+# 请求体大小上限: 先挡住超大 JSON 再进 Pydantic 解析; 文件上传接口单独豁免(各有自己的上限)。
+# 注册顺序在 CORS 之前 => CORS 包在最外层, 413 响应在开发期也能带上跨域头
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=MAX_BODY_BYTES,
+    exempt_prefixes=("/upload", "/admin/kb/documents"),
+)
+
 # 开发期允许 Vite 本地端口跨域携带 Cookie; 生产同源部署时该中间件不参与
 app.add_middleware(
     CORSMiddleware,
@@ -114,11 +130,29 @@ summary_caches: dict[int, dict] = {}
 kb_manager = KnowledgeBaseManager()
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    """
+    把 Pydantic 校验错误收敛成一句人话放进 detail(字符串):
+    前端统一用 data.detail 作为错误提示, 原始 422 的 detail 是数组, 直接展示会变成 [object Object]
+    """
+    parts = []
+    for err in exc.errors()[:3]:
+        loc = ".".join(
+            str(x) for x in err.get("loc", ()) if x not in ("body", "query", "path")
+        )
+        msg = err.get("msg", "参数不合法")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    detail = "参数校验失败：" + ("；".join(parts) if parts else "请求格式不正确")
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 class ChatRequest(BaseModel):
     query: str
     session_id: int | None = None
-    # 用户上传并解析过的文件: [{name, content, file_type}]
-    # 前端上传后把解析结果(文本)直接带过来, 后端不再重复解析
+    # 用户上传并解析过的文件: [{name, full_content, file_type, ...}]
+    # 前端上传后把解析结果(文本)直接带过来, 后端不再重复解析。
+    # query 与 uploaded_files 的长度/数量上限在 utils/chat_limits.py 统一校验(超限返回 400)
     uploaded_files: list[dict] | None = None
     # 用户是在回答某条追问卡片时, 带上那张追问的助手消息ID:
     # 后端据此把本轮锁定到原智能体, 避免"两日游""带父母"这种简短回答被路由到闲聊
@@ -339,6 +373,10 @@ async def upload_file(
 
     abs_path, ext = save_uploaded_file(filename, content, user_id=user["id"])
     file_type, text = read_file(abs_path)
+    # 解析文本兜底截断: 与 /chat 的单文件上限保持一致(截断提示算在上限内), 避免上传成功却在发消息时被拒
+    if len(text) > MAX_FILE_CHARS:
+        note = f"\n...(内容过长, 仅保留前 {MAX_FILE_CHARS} 字)"
+        text = text[:MAX_FILE_CHARS - len(note)] + note
 
     # 计算相对路径: 前端用 /files/{relative_path} 就能访问 (同源托管)
     relative_path = os.path.relpath(abs_path, UPLOAD_ROOT).replace(os.sep, "/")
@@ -369,7 +407,12 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
     3. 思考/工具/回答的每个片段以 chunk 事件推送, 最终回答以 end 事件推送并落库
     4. uploaded_files 里的文件解析文本会作为额外上下文拼进 user message
     """
-    query = req.query.strip()
+    # 入参长度/数量校验: 提问文本上限、文件个数与解析文本长度上限, 超限返回 400 并给出人话原因
+    try:
+        query, uploaded_files = validate_chat_payload(req.query, req.uploaded_files)
+    except ChatRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     # 会话归属先校验(重试场景也需要在落库/组装上下文前确认是本会话)
     if req.session_id is not None:
         _assert_owned_session(req.session_id, user)
@@ -385,22 +428,22 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         else:
             logger.info(f"[chat]retry_of={req.retry_of} 非末尾未答用户消息, 忽略重试标记")
 
-    if not query and not req.uploaded_files:
+    if not query and not uploaded_files:
         raise HTTPException(status_code=400, detail="query 或上传文件不能为空")
 
     # 把上传文件解析的文本合并成一段上下文
     file_context = None
-    if req.uploaded_files:
+    if uploaded_files:
         parts = []
-        for f in req.uploaded_files:
+        for f in uploaded_files:
             name = f.get("name", "未命名文件")
             ftype = f.get("file_type", "")
-            content = f.get("full_content") or f.get("content") or ""
+            content = f.get("content") or ""
             if content:
                 parts.append(f"【{ftype}】{name}\n{content}")
         if parts:
             file_context = "\n\n---\n\n".join(parts)
-            logger.info(f"[chat]合并 {len(req.uploaded_files)} 个上传文件, 共 {len(file_context)} 字")
+            logger.info(f"[chat]合并 {len(uploaded_files)} 个上传文件, 共 {len(file_context)} 字")
 
     # 首条消息发送时才创建会话, 避免空会话
     if req.session_id is None:
@@ -446,9 +489,9 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
 
     # 组装上传文件的持久化元信息 (用于刷新后恢复图片预览)
     files_json = None
-    if req.uploaded_files:
+    if uploaded_files:
         meta_list = []
-        for f in req.uploaded_files:
+        for f in uploaded_files:
             item = {
                 "name": f.get("name", ""),
                 "file_type": f.get("file_type", ""),
@@ -481,8 +524,8 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         # 首帧先告知会话ID与落库后的用户消息ID: 前者供后续请求携带,
         # 后者让前端在回答中断后能定位"未获回复的那条消息"并一键重试
         first_frame = {"session_id": session_id, "user_message_id": user_message_id}
-        if req.uploaded_files:
-            first_frame["uploaded_names"] = [f.get("name") for f in req.uploaded_files]
+        if uploaded_files:
+            first_frame["uploaded_names"] = [f.get("name") for f in uploaded_files]
         yield _sse("session", first_frame)
 
         process_parts: list[str] = []   # 思考过程(前置规划 + 工具返回), 折叠展示

@@ -300,3 +300,18 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 6. 测试：新增 `tests/test_auth_guard.py`（21 条：阈值锁定、倒计时与解锁、窗口过期、锁定不延长、成功清零、并发计数、内存上限、滑动窗口限流、邀请码匹配、注册策略、默认管理员随机口令且不覆盖既有密码）；全量 `pytest tests/ -q` → 142 passed, 1 skipped；`npm run build` 通过。
 7. 真实服务端到端（临时参数 `LOGIN_MAX_FAILURES=3`、`LOGIN_LOCK_SECONDS=2`、`REGISTER_MAX_PER_HOUR=3`、`REGISTER_INVITE_CODE=invite-777`）：`/auth/config` 正确；缺/错邀请码 403；正确邀请码 200；第 4 次注册 429 且带 `Retry-After=3600`；错误密码 3 次进入 429；锁定到期后正确密码 200；成功后再次错误回到 401；`ALLOW_REGISTRATION=0` 时 `/auth/config` 返回 false 且注册 403。
 8. 注意：已有数据库中若管理员仍是旧默认口令，代码不会自动修改，需登录后在后台改密，或由管理员重置。
+
+
+## 十五、对话接口入参限制
+
+问题：`POST /chat` 的 `query` 与 `uploaded_files` 均无长度/数量上限，超长提问或超大上传文本会直接进入模型上下文与数据库，超大 JSON 也会在解析阶段占用大量内存。
+
+调整：
+1. 新增 `utils/chat_limits.py`（上限集中配置，可用环境变量覆盖）：单条提问 4000 字（`CHAT_MAX_QUERY_CHARS`）、单次最多 5 个文件（`CHAT_MAX_FILES`）、单个文件解析文本 50000 字（`CHAT_MAX_FILE_CHARS`）、所有文件合计 160000 字（`CHAT_MAX_TOTAL_FILE_CHARS`，单个解析器最多产出约 30000 字 × 5 并留出截断提示余量）、请求体硬上限 2MB（`CHAT_MAX_BODY_BYTES`）。
+2. `validate_chat_payload()`：校验提问长度（先 strip 再计长度）；`uploaded_files` 逐项校验必须是对象、文件名/类型/路径/内容必须是字符串且不超长，只保留白名单字段（`name/file_type/content/full_content/relative_path/is_image`），丢弃客户端附带的任意其它字段；超限抛 `ChatRequestError`，`/chat` 转成 400 并返回中文原因。
+3. 新增 `utils/body_limit.py::BodySizeLimitMiddleware`（纯 ASGI）：非上传接口在进入 Pydantic 前限制请求体大小。有 `Content-Length` 且超限直接 413 不读包；分块传输边收边计数，超限在中间件内直接 413（不能靠抛异常打断内层读包，否则 FastAPI 会吞成 400 "There was an error parsing the body"），未超限则缓冲后原样重放给内层。`/upload` 与 `/admin/kb/documents` 豁免，由各自上传逻辑限制。CORS 注册在其后，保证 413 也带跨域头。
+4. `main.py`：`/chat` 入口先做入参校验与清洗，后续逻辑统一使用清洗后的 `uploaded_files`；`/upload` 对解析文本兜底截断到 `MAX_FILE_CHARS`（提示文字计入上限），避免上传成功却在发消息时被拒；新增 `RequestValidationError` 处理器，把 Pydantic 原始 422 的数组 detail 收敛成一句中文字符串，前端所有接口都能直接 `data.detail` 展示。
+5. 前端：`ChatView.vue` 输入框加 `maxlength=4000` 与字数计数（达到上限变红），上传超过 5 个文件时提前 toast 提示，发送前再做一次长度/数量校验；`api.js` 增加 `errorMessage()` 统一兼容 detail 为字符串或数组两种形态。
+6. 测试：新增 `tests/test_chat_limits.py`（20 条，覆盖提问边界/空白裁剪、文件数量、字段类型与白名单清洗、单文件与合计长度、中间件声明长度/分块超限/重放/非法 Content-Length/豁免前缀/非 HTTP scope）；全量 `pytest tests/ -q` → 161 passed, 1 skipped；`npm run build` 通过。
+7. 真实服务端到端（临时注册用户，测后已删除，无残留会话）：4001 字提问 400、4000 字通过校验（带不存在 session_id 停在 404 证明不进模型）、6 个文件 400、单文件 50001 字 400（提示含文件名）、5 个文件合计 160000 字通过 / 165000 字 400、`query` 类型错误 422 且 detail 为可读中文、声明长度 2.1MB 与分块传输 2.1MB 均 413、带 1.5MB 未知字段的请求清洗后通过。
+8. 说明：本次只限制对话入参与请求体大小；模型调用配额/并发上限仍未做（见评审清单 P0 剩余项）。

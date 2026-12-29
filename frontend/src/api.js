@@ -4,6 +4,17 @@
  * 401 统一抛出 status=401 的错误, 由上层跳转登录页
  */
 
+/** 后端错误提示统一取字符串: 兼容 detail 为字符串或 FastAPI 原始校验错误数组两种形态 */
+function errorMessage(data, fallback) {
+  const detail = data && data.detail
+  if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail) && detail.length) {
+    const msg = detail.map((e) => (typeof e === 'string' ? e : e && e.msg ? e.msg : '')).filter(Boolean).join('；')
+    if (msg) return msg
+  }
+  return fallback
+}
+
 async function request(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, {
     method,
@@ -15,13 +26,13 @@ async function request(path, { method = 'GET', body } = {}) {
   const data = await res.json().catch(() => ({}))
   if (res.status === 401) {
     // 优先展示后端文案(如"用户名或密码错误"), 避免登录失败被误报为登录过期
-    const err = new Error(data.detail || '未登录或登录已过期')
+    const err = new Error(errorMessage(data, '未登录或登录已过期'))
     err.status = 401
     throw err
   }
 
   if (!res.ok) {
-    const err = new Error(data.detail || `请求失败(${res.status})`)
+    const err = new Error(errorMessage(data, `请求失败(${res.status})`))
     err.status = res.status
     throw err
   }
@@ -136,7 +147,7 @@ export async function uploadKbDocument(file) {
   }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new Error(data.detail || `上传失败(${res.status})`)
+    throw new Error(errorMessage(data, `上传失败(${res.status})`))
   }
   return data
 }
@@ -159,7 +170,7 @@ export async function uploadFile(file) {
   }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new Error(data.detail || `上传失败(${res.status})`)
+    throw new Error(errorMessage(data, `上传失败(${res.status})`))
   }
   return data
 }
@@ -223,7 +234,7 @@ export async function streamChat({ query, sessionId, uploadedFiles, replyTo, ret
     }
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      throw new Error(data.detail || `请求失败(${res.status})`)
+      throw new Error(errorMessage(data, `请求失败(${res.status})`))
     }
 
     const reader = res.body.getReader()
