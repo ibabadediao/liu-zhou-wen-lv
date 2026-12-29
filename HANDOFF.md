@@ -281,3 +281,22 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 2. `main.py` 中断收尾改为 `err = classify_stream_error(e)`，`error` 帧下发 `{message, code, retryable}`，保留原有 `end` 帧与落库逻辑、`return` 位置不变。
 3. `frontend/src/views/ChatView.vue`：记录 `errorInfo`，`markTurnFailed(userMsg, target, errorInfo)` 把失败原因挂到消息上；重试条文字改为显示具体原因（无原因时回退「回答没有完成」），并保证长文案换行、按钮不挤压；重试开始时清空旧的 `error`。
 4. 测试：新增 `tests/test_error_messages.py`（7 个用例，覆盖 403 免费额度、纯文本额度、401/403 鉴权、429、TimeoutError、网络/503、未知兜底）；`pytest tests/test_error_messages.py tests/test_clarify.py tests/test_stream_guard.py -q` → 32 passed；`npm run build` 通过。
+
+
+## 十四、登录与注册防护
+
+问题：登录接口可无限试错；注册完全开放，可批量建号消耗模型额度；未配置 ADMIN_PASSWORD 时管理员口令硬编码为 `admin123`。
+
+调整：
+1. 新增 `utils/auth_guard.py`（进程内、线程安全、纯逻辑可单测）：
+   - `AttemptLock`：失败计数 + 临时锁定。同一用户名 15 分钟内失败 5 次锁 5 分钟；同一 IP 15 分钟内失败 20 次锁 15 分钟；锁定期间失败只回报剩余时间，不延长锁定；锁定到期自动清零。
+   - `RateLimiter`：同一 IP 每小时最多 10 次注册尝试（滑动窗口）。
+   - `registration_policy` / `invite_ok`：`ALLOW_REGISTRATION=0` 关闭注册；配置 `REGISTER_INVITE_CODE` 后必须填对邀请码（`hmac.compare_digest` 常量时间比较）。
+   - 内存键数上限 20000，超限优先清理过期项；阈值可通过 `LOGIN_MAX_FAILURES` / `LOGIN_LOCK_SECONDS` / `IP_MAX_FAILURES` / `REGISTER_MAX_PER_HOUR` 调整。
+2. `/auth/login`：先查锁定，锁定中返回 429 + `Retry-After`；密码错误记录失败，最后一次失败直接 429；成功后只清用户名计数，不清 IP 计数（防止拿正常账号洗白撞库 IP）；日志记录失败用户名与 IP，不记录密码。
+3. `/auth/register`：顺序为「注册开关 → 注册配额 → 邀请码 → 建号」，猜邀请码同样消耗配额；新增公开接口 `GET /auth/config` 返回 `{allow_register, invite_required}`。
+4. 默认管理员：去掉硬编码口令。未配置 `ADMIN_PASSWORD`（环境变量或 `config/agent.yml` 的 `admin_password`）时随机生成口令并只在启动日志打印一次；已存在账号仍不覆盖既有密码。
+5. 登录页：启动时读取 `/auth/config`；关闭注册时隐藏注册入口并提示「当前未开放注册，请联系管理员开通账号」；需要邀请码时注册表单显示邀请码输入框。
+6. 测试：新增 `tests/test_auth_guard.py`（21 条：阈值锁定、倒计时与解锁、窗口过期、锁定不延长、成功清零、并发计数、内存上限、滑动窗口限流、邀请码匹配、注册策略、默认管理员随机口令且不覆盖既有密码）；全量 `pytest tests/ -q` → 142 passed, 1 skipped；`npm run build` 通过。
+7. 真实服务端到端（临时参数 `LOGIN_MAX_FAILURES=3`、`LOGIN_LOCK_SECONDS=2`、`REGISTER_MAX_PER_HOUR=3`、`REGISTER_INVITE_CODE=invite-777`）：`/auth/config` 正确；缺/错邀请码 403；正确邀请码 200；第 4 次注册 429 且带 `Retry-After=3600`；错误密码 3 次进入 429；锁定到期后正确密码 200；成功后再次错误回到 401；`ALLOW_REGISTRATION=0` 时 `/auth/config` 返回 false 且注册 403。
+8. 注意：已有数据库中若管理员仍是旧默认口令，代码不会自动修改，需登录后在后台改密，或由管理员重置。

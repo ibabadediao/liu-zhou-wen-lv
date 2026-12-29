@@ -15,6 +15,7 @@ import jwt
 from fastapi import Cookie, Depends, HTTPException, Response
 
 from utils.config_handler import agent_config
+from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
 
 # 与聊天历史共用同一个 SQLite 文件, 不同表互不干扰
@@ -289,11 +290,26 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
 
 
 def ensure_default_admin():
-    """首次启动创建管理员账号, 已存在则确保其为管理员"""
+    """
+    首次启动创建管理员账号:
+    - 口令优先取 ADMIN_PASSWORD 环境变量, 其次 agent.yml 的 admin_password
+    - 都未配置时随机生成一个口令并只在启动日志打印一次, 不再使用硬编码默认口令
+    - 账号已存在时只补管理员标记, 不覆盖既有密码
+    """
     username = os.environ.get("ADMIN_USERNAME", "admin")
-    password = os.environ.get("ADMIN_PASSWORD") or agent_config.get("admin_password") or "admin123"
+    password = os.environ.get("ADMIN_PASSWORD") or agent_config.get("admin_password")
+    generated = False
+    if not password:
+        password = secrets.token_urlsafe(12)
+        generated = True
+
     try:
         create_user(username, password, is_admin=True)
+        if generated:
+            logger.warning(
+                f"[auth]未配置 ADMIN_PASSWORD, 已为管理员 {username} 生成随机口令: {password} "
+                f"(仅本次启动显示, 请登录后尽快修改)"
+            )
     except ValueError:
         # 账号已存在(可能是旧库遗留的普通 admin): 补标记为管理员
         conn = _connect()

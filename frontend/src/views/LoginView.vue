@@ -154,6 +154,7 @@
             登录
           </button>
           <button
+            v-if="allowRegister"
             type="button"
             role="tab"
             :aria-selected="mode === 'register'"
@@ -189,6 +190,18 @@
             />
           </label>
 
+          <label v-if="mode === 'register' && inviteRequired" class="field anim b5">
+            <span class="sr-only">邀请码</span>
+            <input
+              v-model.trim="inviteCode"
+              type="text"
+              autocomplete="off"
+              placeholder="邀请码"
+              maxlength="64"
+              required
+            />
+          </label>
+
           <p class="err" v-if="error" role="alert">{{ error }}</p>
 
           <button class="primary anim b6" type="submit" :disabled="loading">
@@ -199,7 +212,10 @@
 
         <p class="alt anim b7">
           <template v-if="mode === 'login'">
-            还没有账号？<button type="button" @click="switchMode('register')">立即注册</button>
+            <template v-if="allowRegister">
+              还没有账号？<button type="button" @click="switchMode('register')">立即注册</button>
+            </template>
+            <template v-else>当前未开放注册，请联系管理员开通账号</template>
           </template>
           <template v-else>
             已有账号？<button type="button" @click="switchMode('login')">返回登录</button>
@@ -213,9 +229,10 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '../store/auth'
+import { authApi } from '../api'
 
 const router = useRouter()
 const route = useRoute()
@@ -223,10 +240,26 @@ const route = useRoute()
 const mode = ref('login')
 const username = ref('')
 const password = ref('')
+const inviteCode = ref('')
 const error = ref('')
 const loading = ref(false)
+// 注册策略由后端下发: 允许关闭注册, 或要求邀请码
+const allowRegister = ref(true)
+const inviteRequired = ref(false)
+
+onMounted(async () => {
+  try {
+    const cfg = await authApi.config()
+    allowRegister.value = cfg.allow_register !== false
+    inviteRequired.value = Boolean(cfg.invite_required)
+    if (!allowRegister.value && mode.value === 'register') mode.value = 'login'
+  } catch {
+    // 策略读取失败按默认开放处理, 真正提交时仍由后端把关
+  }
+})
 
 function switchMode(next) {
+  if (next === 'register' && !allowRegister.value) return
   mode.value = next
   error.value = ''
 }
@@ -242,13 +275,17 @@ async function submit() {
     error.value = '密码至少 6 位'
     return
   }
+  if (mode.value === 'register' && inviteRequired.value && !inviteCode.value) {
+    error.value = '请填写邀请码'
+    return
+  }
 
   loading.value = true
   try {
     if (mode.value === 'login') {
       await login(username.value, password.value)
     } else {
-      await register(username.value, password.value)
+      await register(username.value, password.value, inviteCode.value)
     }
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/chat'
     router.replace(redirect)

@@ -29,11 +29,16 @@ async function request(path, { method = 'GET', body } = {}) {
 }
 
 export const authApi = {
+  // 注册策略: 是否开放注册 / 是否需要邀请码
+  config: () => request('/auth/config'),
   me: () => request('/auth/me'),
   login: (username, password) =>
     request('/auth/login', { method: 'POST', body: { username, password } }),
-  register: (username, password) =>
-    request('/auth/register', { method: 'POST', body: { username, password } }),
+  register: (username, password, inviteCode) =>
+    request('/auth/register', {
+      method: 'POST',
+      body: { username, password, ...(inviteCode ? { invite_code: inviteCode } : {}) },
+    }),
   logout: () => request('/auth/logout', { method: 'POST' }),
 }
 

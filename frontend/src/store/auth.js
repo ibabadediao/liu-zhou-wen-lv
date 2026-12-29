@@ -29,8 +29,8 @@ export async function login(username, password) {
   return data.user
 }
 
-export async function register(username, password) {
-  const data = await authApi.register(username, password)
+export async function register(username, password, inviteCode) {
+  const data = await authApi.register(username, password, inviteCode)
   auth.user = data.user
   auth.ready = true
   return data.user

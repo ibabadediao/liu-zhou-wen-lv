@@ -7,6 +7,7 @@
 启动(开发): uvicorn main:app --host 0.0.0.0 --port 8000
 启动(前端): cd frontend && npm run dev   # Vite 5173, /auth /chat /sessions 代理到 8000
 """
+import hmac
 import json
 import os
 import time
@@ -38,7 +39,7 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(Path(__file__).resolve().parent / ".env")
 
-from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Path as PathDep, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -46,7 +47,7 @@ from pydantic import BaseModel, Field
 
 from agent.multi_agent import MultiAgentService, NODE_TO_INTENT
 from rag.kb_manager import KnowledgeBaseManager
-from utils import auth
+from utils import auth, auth_guard
 from utils.chat_history import (
     add_message,
     create_session,
@@ -130,6 +131,7 @@ class ChatRequest(BaseModel):
 class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     password: str = Field(min_length=6, max_length=64)
+    invite_code: str | None = Field(default=None, max_length=64)
 
 
 class LoginRequest(BaseModel):
@@ -191,6 +193,32 @@ def _public_user(user: dict) -> dict:
     return {"id": user["id"], "username": user["username"], "is_admin": bool(user.get("is_admin"))}
 
 
+def _client_ip(request: Request) -> str:
+    """客户端 IP: uvicorn 启动带 --proxy-headers, 反向代理后 request.client.host 已是真实来源"""
+    return request.client.host if request.client else "unknown"
+
+
+def _too_many(detail: str, retry_after: int) -> HTTPException:
+    """429 统一附带 Retry-After, 便于前端/调用方知道多久后可重试"""
+    return HTTPException(
+        status_code=429,
+        detail=detail,
+        headers={"Retry-After": str(max(1, int(retry_after)))},
+    )
+
+
+def _wait_text(seconds: int) -> str:
+    seconds = max(1, int(seconds))
+    if seconds >= 60:
+        return f"{(seconds + 59) // 60} 分钟"
+    return f"{seconds} 秒"
+
+
+def _safe_username(username: str) -> str:
+    """日志里的用户名去掉空白与换行并截断, 防止伪造日志行"""
+    return " ".join((username or "").split())[:32]
+
+
 def _assert_owned_session(session_id: int, user: dict) -> dict:
     """
     校验会话归属: 不存在或不属于当前用户统一返回 404,
@@ -205,8 +233,21 @@ def _assert_owned_session(session_id: int, user: dict) -> dict:
 # ============ 认证接口 ============
 
 @app.post("/auth/register")
-def register(req: RegisterRequest, response: Response):
-    """注册并直接登录, 下发 httpOnly Cookie"""
+def register(req: RegisterRequest, request: Request, response: Response):
+    """注册并直接登录, 下发 httpOnly Cookie; 受注册开关、邀请码与频率限制约束"""
+    policy = auth_guard.registration_policy()
+    if not policy["allow_register"]:
+        raise HTTPException(status_code=403, detail="当前未开放注册")
+
+    allowed, retry_after = auth_guard.register_attempt(_client_ip(request))
+    if not allowed:
+        raise _too_many(f"注册过于频繁，请 {_wait_text(retry_after)}后再试", retry_after)
+    # 频率限制放在邀请码校验之前: 猜邀请码同样消耗配额, 不能无限试
+    if policy["invite_required"]:
+        expected = os.environ.get("REGISTER_INVITE_CODE", "")
+        if not auth_guard.invite_ok(req.invite_code, expected):
+            raise HTTPException(status_code=403, detail="邀请码不正确")
+
     try:
         user = auth.create_user(req.username, req.password)
     except ValueError as e:
@@ -216,13 +257,29 @@ def register(req: RegisterRequest, response: Response):
     return {"user": _public_user(user)}
 
 
+@app.get("/auth/config")
+def auth_config():
+    """登录页读取的注册策略(公开), 不含敏感信息"""
+    return auth_guard.registration_policy()
+
+
 @app.post("/auth/login")
-def login(req: LoginRequest, response: Response):
+def login(req: LoginRequest, request: Request, response: Response):
+    ip = _client_ip(request)
+    retry_after = auth_guard.login_retry_after(req.username, ip)
+    if retry_after > 0:
+        raise _too_many(f"登录尝试次数过多，请 {_wait_text(retry_after)}后再试", retry_after)
+
     user = auth.authenticate(req.username, req.password)
     if not user:
+        locked = auth_guard.record_login_failure(req.username, ip)
+        logger.warning(f"[auth]登录失败 username={_safe_username(req.username)} ip={ip}")
+        if locked > 0:
+            raise _too_many(f"登录尝试次数过多，请 {_wait_text(locked)}后再试", locked)
         # 不区分"用户不存在"与"密码错误", 防止账号枚举
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
+    auth_guard.record_login_success(req.username)
     auth.set_auth_cookie(response, auth.issue_token(user))
     return {"user": _public_user(user)}
 
