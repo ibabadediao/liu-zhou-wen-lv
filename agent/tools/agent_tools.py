@@ -9,10 +9,11 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
 from rag.rag_service import RagSummarizeService
-from utils.amap_client import amap_request
+from utils.amap_client import amap_configured, amap_request
 from utils.clarify import ClarifyRequested, normalize_clarify
 from utils.config_handler import agent_config
 from utils.file_reader import list_project_documents, read_project_document
+from utils.itinerary_geo import resolve_place
 from utils.logger_handler import logger
 
 rag = RagSummarizeService()
@@ -135,10 +136,27 @@ def _poi_type(raw: str) -> str:
     return parts[-1] if parts else ""
 
 
+def _fmt_distance(raw) -> str:
+    """高德距离(米)格式化成 '约 350 米' / '约 1.2 公里'; 无效值返回空串"""
+    try:
+        meters = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return ""
+    if meters <= 0:
+        return ""
+    if meters < 1000:
+        return f"约 {int(round(meters))} 米"
+    return f"约 {meters / 1000:.1f} 公里"
+
+
 def _fmt_poi(poi: dict, idx: int) -> str:
     """把单个高德 POI 格式化成一行紧凑文本, 跳过空字段避免噪音"""
     biz = poi.get("biz_ext") or {}
     segments = [f"{idx}. {poi.get('name', '未知地点')}"]
+
+    dist = _fmt_distance(poi.get("distance"))
+    if dist:
+        segments.append(f"距离{dist}")
 
     ptype = _poi_type(poi.get("type", ""))
     if ptype:
@@ -198,6 +216,65 @@ def search_places(keyword: str, city: str = "柳州") -> str:
     except Exception as e:
         logger.warning(f"[search_places]搜索{keyword}失败: {e}")
         return f"搜索「{keyword}」失败, 请稍后重试"
+
+
+@tool(description="搜索某个地点(酒店/景点/商圈/餐厅)周边的真实地点, 返回名称、类型、距离、评分、人均、地址、营业时间、电话。"
+                 "适合「酒店附近吃什么」「窑埠古镇周边有什么好逛的」「火车站附近的便利店」这类周边/顺路需求。"
+                 "anchor 必须是具体地点名(如用户住宿的酒店全名、景点名、商圈名), 不能写「酒店」「附近」「我住的地方」这类泛指;"
+                 "只知道大致区域时, 先用 search_places 找到具体酒店或地标, 再把它的全名作为 anchor")
+def search_nearby(keyword: str, anchor: str, radius: int = 1000) -> str:
+    """
+    以某个具体地点为中心搜索周边设施(高德 around 接口)
+    :param keyword: 要找的地点品类或关键词, 如 "螺蛳粉"、"美食"、"便利店"、"景点"
+    :param anchor: 中心地点名(酒店/景点/商圈的全名), 通过地点解析得到坐标
+    :param radius: 搜索半径(米), 200-5000, 默认 1000
+    :return: 格式化后的周边地点列表文本
+    """
+    keyword = (keyword or "").strip() or "美食"
+    anchor = (anchor or "").strip()
+    if not anchor:
+        return "缺少中心地点(anchor), 请传入具体酒店名、景点名或商圈名"
+    try:
+        radius_m = int(radius)
+    except (TypeError, ValueError):
+        radius_m = 1000
+    radius_m = max(200, min(5000, radius_m))
+    if not amap_configured():
+        return "高德地点服务尚未配置, 暂时无法搜索周边"
+
+    res = resolve_place(anchor)
+    if not res.get("resolved"):
+        reason = res.get("reason")
+        if reason == "not_place":
+            return f"「{anchor}」不是可定位的具体地点, 请换成具体酒店/景点/商圈的全名"
+        if reason == "unavailable":
+            return "高德地点服务暂时不可用, 请稍后重试"
+        return f"没能定位到「{anchor}」, 请确认地点全名(如「柳州宾馆」「窑埠古镇」)"
+
+    try:
+        resp = _amap_request("/v3/place/around", {
+            "location": f"{res['lng']:.6f},{res['lat']:.6f}",
+            "keywords": keyword,
+            "radius": str(radius_m),
+            "offset": "10",
+            "page": "1",
+            "extensions": "all",     # 取评分、人均、营业时间、电话
+        })
+        pois = resp.get("pois") or []
+    except Exception as e:
+        logger.warning(f"[search_nearby]搜索「{anchor}」周边「{keyword}」失败: {e}")
+        return "周边搜索失败, 请稍后重试"
+
+    place = res.get("place") or anchor
+    if not pois:
+        return (f"在「{place}」周边 {radius_m} 米内未找到「{keyword}」, "
+                f"可以扩大范围(radius 最大 5000)或换个关键词")
+
+    total = resp.get("count", len(pois))
+    lines = [f"在「{place}」周边 {radius_m} 米内搜索「{keyword}」共 {total} 个结果, 以下为最近/最相关的 {len(pois)} 个:"]
+    for i, poi in enumerate(pois, 1):
+        lines.append(_fmt_poi(poi, i))
+    return "\n".join(lines)
 
 
 # 联网搜索密钥: 优先环境变量, 未配置时工具直接返回提示而非报错

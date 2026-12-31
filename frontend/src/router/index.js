@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { loadMe } from '../store/auth'
 import LoginView from '../views/LoginView.vue'
 import ChatView from '../views/ChatView.vue'
+import ItinerariesView from '../views/ItinerariesView.vue'
 import AdminView from '../views/AdminView.vue'
 import ShareView from '../views/ShareView.vue'
 
@@ -19,6 +20,14 @@ const router = createRouter({
       path: '/chat',
       name: 'chat',
       component: ChatView,
+      meta: { requiresAuth: true },
+    },
+    {
+      // 用 /trips 而不是 /itineraries: 后者已被行程列表 API(GET /itineraries) 占用,
+      // 浏览器直接打开会命中接口返回 JSON 而不是页面
+      path: '/trips',
+      name: 'itineraries',
+      component: ItinerariesView,
       meta: { requiresAuth: true },
     },
     {

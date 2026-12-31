@@ -39,9 +39,31 @@
       </div>
     </div>
 
-    <ItineraryMap v-if="viewMode === 'map'" :itinerary="itinerary" :share="shareMode" />
+    <ItineraryMap
+      v-if="viewMode === 'map'"
+      :itinerary="itinerary"
+      :share="shareMode"
+      :routes="routeDays"
+    />
 
     <template v-if="viewMode === 'list'">
+    <!-- 行程可行性提醒(闭馆日/偏满/午餐/远郊混排), 编辑态隐藏避免与草稿不一致 -->
+    <div v-if="!editing && checkWarnings.length" class="it-check">
+      <div class="it-check-head">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 9v4M12 17h.01M10.3 3.9L2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <strong>行程提醒</strong>
+        <span>{{ checkWarnings.length }} 条</span>
+      </div>
+      <ul class="it-check-list">
+        <li v-for="(w, wi) in checkWarnings" :key="wi" :class="'lv-' + w.level">
+          <span class="it-check-tag">{{ w.day ? `Day ${w.day}` : '提醒' }}</span>
+          <span class="it-check-text">{{ w.message }}</span>
+        </li>
+      </ul>
+    </div>
+
     <div v-for="(d, di) in view.days" :key="di" class="it-day">
       <div class="it-day-head">
         <span class="it-day-no">Day {{ d.day }}</span>
@@ -69,70 +91,80 @@
       </div>
 
       <ul class="it-list">
-        <li
-          v-for="(it, idx) in d.items"
-          :key="idx"
-          class="it-item"
-          :class="{ 'is-edit': editing }"
-        >
-          <template v-if="!editing">
-            <span class="it-time">{{ it.time || '—' }}</span>
-            <span class="it-kind" :class="'k-' + kindClass(it.kind)">{{ it.kind || '安排' }}</span>
-            <div class="it-main">
-              <span class="it-name">{{ it.title }}</span>
-              <span v-if="detailOf(it)" class="it-detail">{{ detailOf(it) }}</span>
-            </div>
-          </template>
+        <template v-for="(it, idx) in d.items" :key="idx">
+          <li
+            class="it-item"
+            :class="{ 'is-edit': editing }"
+          >
+            <template v-if="!editing">
+              <span class="it-time">{{ it.time || '—' }}</span>
+              <span class="it-kind" :class="'k-' + kindClass(it.kind)">{{ it.kind || '安排' }}</span>
+              <div class="it-main">
+                <span class="it-name">{{ it.title }}</span>
+                <span v-if="detailOf(it)" class="it-detail">{{ detailOf(it) }}</span>
+              </div>
+            </template>
 
-          <template v-else>
-            <div class="e-row">
-              <input v-model="it.time" class="e-time" maxlength="20" placeholder="09:00" />
-              <input
-                v-model="it.kind"
-                class="e-kind"
-                list="it-kind-options"
-                maxlength="12"
-                placeholder="类型"
-              />
-              <input v-model="it.title" class="e-name" maxlength="200" placeholder="安排内容" />
-              <div class="e-ops">
-                <button
-                  type="button"
-                  title="上移"
-                  :disabled="idx === 0"
-                  @click="moveItem(di, idx, -1)"
-                >↑</button>
-                <button
-                  type="button"
-                  title="下移"
-                  :disabled="idx === d.items.length - 1"
-                  @click="moveItem(di, idx, 1)"
-                >↓</button>
-                <button type="button" class="danger" title="删除这一项" @click="removeItem(di, idx)">
-                  ✕
-                </button>
-              </div>
-            </div>
-            <button type="button" class="e-toggle" @click="toggle(di, idx)">
-              {{ isOpen(di, idx) ? '收起细节' : '时长 / 交通 / 备注' }}
-            </button>
-            <div v-if="isOpen(di, idx)" class="e-detail">
+            <template v-else>
               <div class="e-row">
-                <input v-model="it.duration" class="e-half" maxlength="40" placeholder="时长 如 1.5小时" />
-                <input v-model="it.cost" class="e-half" maxlength="40" placeholder="费用 如 人均30元" />
+                <input v-model="it.time" class="e-time" maxlength="20" placeholder="09:00" />
+                <input
+                  v-model="it.kind"
+                  class="e-kind"
+                  list="it-kind-options"
+                  maxlength="12"
+                  placeholder="类型"
+                />
+                <input v-model="it.title" class="e-name" maxlength="200" placeholder="安排内容" />
+                <div class="e-ops">
+                  <button
+                    type="button"
+                    title="上移"
+                    :disabled="idx === 0"
+                    @click="moveItem(di, idx, -1)"
+                  >↑</button>
+                  <button
+                    type="button"
+                    title="下移"
+                    :disabled="idx === d.items.length - 1"
+                    @click="moveItem(di, idx, 1)"
+                  >↓</button>
+                  <button type="button" class="danger" title="删除这一项" @click="removeItem(di, idx)">
+                    ✕
+                  </button>
+                </div>
               </div>
-              <input v-model="it.transport" class="e-full" maxlength="200" placeholder="交通方式" />
-              <textarea
-                v-model="it.note"
-                class="e-note"
-                rows="2"
-                maxlength="1000"
-                placeholder="备注 / 提醒"
-              ></textarea>
-            </div>
-          </template>
-        </li>
+              <button type="button" class="e-toggle" @click="toggle(di, idx)">
+                {{ isOpen(di, idx) ? '收起细节' : '时长 / 交通 / 备注' }}
+              </button>
+              <div v-if="isOpen(di, idx)" class="e-detail">
+                <div class="e-row">
+                  <input v-model="it.duration" class="e-half" maxlength="40" placeholder="时长 如 1.5小时" />
+                  <input v-model="it.cost" class="e-half" maxlength="40" placeholder="费用 如 人均30元" />
+                </div>
+                <input v-model="it.transport" class="e-full" maxlength="200" placeholder="交通方式" />
+                <textarea
+                  v-model="it.note"
+                  class="e-note"
+                  rows="2"
+                  maxlength="1000"
+                  placeholder="备注 / 提醒"
+                ></textarea>
+              </div>
+            </template>
+          </li>
+          <!-- 到下一站的真实路线/用时(步行或驾车, 来自高德路径规划) -->
+          <li v-if="!editing && legOf(d.day, idx)" class="it-leg">
+            <span class="it-leg-line" aria-hidden="true"></span>
+            <span class="it-leg-text">{{ legText(legOf(d.day, idx)) }}</span>
+          </li>
+        </template>
       </ul>
+
+      <p v-if="!editing && daySummary(d.day)" class="it-day-route">{{ daySummary(d.day) }}</p>
+      <p v-else-if="!editing && routeLoading && dayHasRoutePending(d)" class="it-day-route is-loading">
+        正在计算当天路程与用时…
+      </p>
 
       <button v-if="editing" type="button" class="it-add" @click="addItem(di)">
         + 添加一项安排
@@ -326,6 +358,92 @@ watch(
     savedHint.value = false
     error.value = ''
   }
+)
+
+// ===== 行程提醒(可行性检查)与路段用时(路径规划) =====
+const checkWarnings = ref([])
+// 按天索引: { [day]: {segments:[...], totalDistance, totalDuration, failed} }
+const routeDays = ref({})
+const routeLoading = ref(false)
+let extrasSeq = 0
+
+function fmtDistance(m) {
+  const n = Number(m) || 0
+  return n >= 1000 ? `${(n / 1000).toFixed(1)} 公里` : `${Math.round(n)} 米`
+}
+
+function fmtDuration(sec) {
+  const s = Number(sec) || 0
+  if (s < 60) return '不到 1 分钟'
+  const mins = Math.round(s / 60)
+  if (mins < 60) return `${mins} 分钟`
+  const h = Math.floor(mins / 60)
+  const r = mins % 60
+  return r ? `${h} 小时 ${r} 分钟` : `${h} 小时`
+}
+
+/** 从第 idx 项到下一站的路段(后端按条目序号挂在出发项上) */
+function legOf(day, idx) {
+  const segs = routeDays.value?.[day]?.segments || []
+  return segs.find((s) => s.fromIdx === idx) || null
+}
+
+function legText(seg) {
+  const label = seg.modeLabel || (seg.mode === 'walking' ? '步行' : '驾车')
+  return `${label}约 ${fmtDuration(seg.duration)} · ${fmtDistance(seg.distance)}`
+}
+
+function daySummary(day) {
+  const r = routeDays.value?.[day]
+  const segs = r?.segments || []
+  if (!segs.length) return ''
+  const drive = segs.filter((s) => s.mode === 'driving').reduce((n, s) => n + (s.duration || 0), 0)
+  const walk = segs.filter((s) => s.mode === 'walking').reduce((n, s) => n + (s.duration || 0), 0)
+  const bits = []
+  if (drive) bits.push(`驾车约 ${fmtDuration(drive)}`)
+  if (walk) bits.push(`步行约 ${fmtDuration(walk)}`)
+  return `当天路程约 ${fmtDistance(r.totalDistance)}${bits.length ? ` · ${bits.join(' / ')}` : ''}`
+}
+
+function dayHasRoutePending(d) {
+  const titled = (d.items || []).filter((x) => String(x.title || '').trim())
+  return titled.length >= 2
+}
+
+async function loadExtras() {
+  const token = props.itinerary?.shareToken
+  const id = props.itinerary?.id
+  if (props.shareMode ? !token : !id) return
+  const my = ++extrasSeq
+  checkWarnings.value = []
+  routeDays.value = {}
+  routeLoading.value = true
+
+  const checkReq = props.shareMode ? itineraryApi.shareCheck(token) : itineraryApi.check(id)
+  const routesReq = props.shareMode ? itineraryApi.shareRoutes(token) : itineraryApi.routes(id)
+
+  const checkP = checkReq
+    .then((data) => {
+      if (my === extrasSeq) checkWarnings.value = data?.warnings || []
+    })
+    .catch(() => {})
+  const routesP = routesReq
+    .then((data) => {
+      if (my !== extrasSeq) return
+      const map = {}
+      for (const d of data?.days || []) map[d.day] = d
+      routeDays.value = map
+    })
+    .catch(() => {})
+  await Promise.all([checkP, routesP])
+  if (my === extrasSeq) routeLoading.value = false
+}
+
+// 首屏加载、保存后(updatedAt 变化)、切换行程卡片时刷新提醒与路段
+watch(
+  () => [props.itinerary?.id, props.itinerary?.updatedAt, props.itinerary?.shareToken, props.shareMode],
+  () => { loadExtras() },
+  { immediate: true }
 )
 
 function toggle(di, idx) {
@@ -1047,6 +1165,123 @@ async function copyShare() {
 .e-half {
   flex: 1;
   min-width: 0;
+}
+
+/* ===== 行程提醒: 可行性检查结果 ===== */
+.it-check {
+  margin: 12px 16px 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  border: 1px solid #ecdfbe;
+}
+
+.it-check-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--warn);
+  margin-bottom: 6px;
+}
+
+.it-check-head strong {
+  font-weight: 600;
+}
+
+.it-check-head span {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: auto;
+}
+
+.it-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.it-check-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.it-check-list li.lv-info .it-check-text {
+  color: var(--muted);
+}
+
+.it-check-tag {
+  flex-shrink: 0;
+  min-width: 40px;
+  text-align: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--warn);
+  margin-top: 2px;
+}
+
+.it-check-list li.lv-info .it-check-tag {
+  background: var(--water);
+}
+
+.it-check-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ===== 路段用时: 相邻两站之间的步行/驾车距离与耗时 ===== */
+.it-leg {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  padding: 1px 0 3px 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.it-leg-line {
+  width: 2px;
+  height: 14px;
+  margin-left: 6px;
+  border-left: 2px dotted var(--line-strong);
+  flex-shrink: 0;
+}
+
+.it-leg-text {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-paper);
+  white-space: normal;
+}
+
+.it-day-route {
+  margin: 4px 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--water-soft);
+  color: var(--water-deep);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.it-day-route.is-loading {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+  padding-left: 0;
 }
 
 .it-add {

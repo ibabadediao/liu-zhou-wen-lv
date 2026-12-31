@@ -137,6 +137,8 @@ const props = defineProps({
   // 当前筛选: 'all' 或具体第几天
   selectedDay: { type: [String, Number], default: 'all' },
   activeKey: { type: String, default: '' },
+  // 按天索引的真实路径规划结果(有折线时按真实道路画, 否则退回两点直线)
+  routes: { type: Object, default: () => ({}) },
 })
 
 const emit = defineEmits(['select'])
@@ -258,13 +260,26 @@ const routes = computed(() => {
   for (const d of props.days) {
     const pts = (d.points || []).filter((p) => p.resolved && p.lng != null && p.lat != null)
     if (pts.length < 2) continue
-    const points = pts
-      .map((p) => {
-        const [x, y] = toStage(p)
-        return `${x.toFixed(1)},${y.toFixed(1)}`
-      })
-      .join(' ')
-    out.push({ key: `route-${d.day}`, color: colorOf(d.day), points })
+    const segs = props.routes?.[d.day]?.segments || []
+    const segByPair = new Map()
+    for (const s of segs) {
+      if (Array.isArray(s.polyline) && s.polyline.length >= 2) {
+        segByPair.set(`${s.fromIdx}-${s.toIdx}`, s.polyline)
+      }
+    }
+    // 逐段画线: 有真实规划折线用折线, 否则两点直线
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = pts[i]
+      const b = pts[i + 1]
+      const coords = segByPair.get(`${a.idx}-${b.idx}`) || [[a.lng, a.lat], [b.lng, b.lat]]
+      const points = coords
+        .map(([lng, lat]) => {
+          const [x, y] = toStage({ lng, lat })
+          return `${x.toFixed(1)},${y.toFixed(1)}`
+        })
+        .join(' ')
+      out.push({ key: `route-${d.day}-${i}`, color: colorOf(d.day), points })
+    }
   }
   return out
 })

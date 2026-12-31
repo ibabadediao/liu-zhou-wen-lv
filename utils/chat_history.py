@@ -460,6 +460,113 @@ def get_itinerary_by_token(token: str) -> dict | None:
         conn.close()
 
 
+def _itinerary_brief(row: sqlite3.Row) -> dict:
+    """
+    把行程一行整理成列表页摘要(不返回完整 days, 避免列表响应过大):
+    - dayCount / itemCount: 天数与条目总数
+    - days: 每天 {day, theme, date, itemCount, titles(最多3条)}
+    - preview: 跨天取前 4 个条目名, 供列表卡片一眼看出行程内容
+    - _search: 内部检索串(标题/贴士/主题/日期/条目名), 输出前会移除
+    """
+    import json as _json
+
+    try:
+        days = _json.loads(row["days_json"] or "[]")
+    except Exception:
+        days = []
+
+    days_brief: list[dict] = []
+    preview: list[str] = []
+    search_parts: list[str] = [row["title"] or "", row["tips"] or ""]
+    item_count = 0
+    for i, d in enumerate(days or []):
+        if not isinstance(d, dict):
+            continue
+        items = [it for it in (d.get("items") or []) if isinstance(it, dict)]
+        titles = [(it.get("title") or "").strip() for it in items]
+        titles = [t for t in titles if t]
+        item_count += len(titles)
+        for t in titles:
+            if len(preview) < 4:
+                preview.append(t)
+            search_parts.append(t)
+        theme = (d.get("theme") or "").strip()
+        date = (d.get("date") or "").strip()
+        search_parts.extend([theme, date])
+        days_brief.append({
+            "day": d.get("day") or (i + 1),
+            "theme": theme,
+            "date": date,
+            "itemCount": len(titles),
+            "titles": titles[:3],
+        })
+
+    return {
+        "id": row["id"],
+        "sessionId": row["session_id"],
+        "title": row["title"],
+        "shareToken": row["share_token"],
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+        "dayCount": len(days_brief),
+        "itemCount": item_count,
+        "days": days_brief,
+        "preview": preview,
+        "_search": " ".join(search_parts).lower(),
+    }
+
+
+def list_itineraries(user_id: int, keyword: str = "") -> list[dict]:
+    """
+    查询某用户的全部行程(仅本人), 按最近修改倒序。
+    不存在跨用户可见的可能: 查询条件带 user_id, 永不返回他人行程。
+    :param keyword: 可选关键词, 在标题/主题/条目名/贴士中做不区分大小写匹配
+    :return: 行程摘要列表(不含完整 days)
+    """
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, session_id, title, days_json, tips, share_token, "
+            "created_at, updated_at FROM itineraries WHERE user_id = ? "
+            "ORDER BY COALESCE(updated_at, created_at) DESC, id DESC",
+            (user_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+
+    kw = (keyword or "").strip().lower()
+    result: list[dict] = []
+    for row in rows:
+        brief = _itinerary_brief(row)
+        search_text = brief.pop("_search")
+        if kw and kw not in search_text:
+            continue
+        result.append(brief)
+    return result
+
+
+def delete_itinerary(itinerary_id: int, user_id: int) -> bool:
+    """
+    删除本人的一份行程。不存在或非本人返回 False(上层统一转 404, 不泄露他人行程是否存在)。
+    删除后清空消息上的 itinerary_id 引用, 避免历史消息挂着悬空 ID。
+    """
+    conn = _connect()
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM itineraries WHERE id = ? AND user_id = ?",
+                (itinerary_id, user_id)
+            )
+            if cursor.rowcount:
+                conn.execute(
+                    "UPDATE messages SET itinerary_id = NULL WHERE itinerary_id = ?",
+                    (itinerary_id,)
+                )
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def add_message(session_id: int, role: str, content: str, files_json: str | None = None,
                 process: str | None = None, itinerary_id: int | None = None,
                 clarify_json: str | None = None, reply_to: int | None = None):

@@ -102,13 +102,24 @@ export const analyticsApi = {
 }
 
 export const itineraryApi = {
+  // 我的行程列表(需登录, 仅本人): 摘要字段, 按最近修改倒序; q 可按标题/景点/贴士过滤
+  list: (q = '') =>
+    request(q ? `/itineraries?q=${encodeURIComponent(q)}` : '/itineraries'),
   // 本人行程详情(需登录)
   get: (id) => request(`/itineraries/${id}`),
   // 保存用户对卡片的修改(需登录, 且只能改自己的)
   update: (id, payload) =>
     request(`/itineraries/${id}`, { method: 'PATCH', body: payload }),
+  // 删除本人的行程(需登录)
+  remove: (id) => request(`/itineraries/${id}`, { method: 'DELETE' }),
   // 分享页: 凭令牌免登录访问
   share: (token) => request(`/share/itinerary/${encodeURIComponent(token)}`),
+  // 行程可行性检查(闭馆日/偏满/午餐/远郊混排, 纯规则)
+  check: (id) => request(`/itineraries/${id}/check`),
+  shareCheck: (token) => request(`/share/itinerary/${encodeURIComponent(token)}/check`),
+  // 相邻地点真实路线与用时(步行/驾车, 带缓存)
+  routes: (id) => request(`/itineraries/${id}/routes`),
+  shareRoutes: (token) => request(`/share/itinerary/${encodeURIComponent(token)}/routes`),
   // 行程地图: 把条目解析为坐标(GCJ-02), 返回每天点位与路线
   getMap: (id) => request(`/itineraries/${id}/map`),
   shareMap: (token) => request(`/share/itinerary/${encodeURIComponent(token)}/map`),

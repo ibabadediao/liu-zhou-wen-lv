@@ -121,9 +121,14 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 
 | 接口 | 权限 | 说明 |
 |---|---|---|
+| `GET /itineraries?q=` | 需登录，仅本人 | 「我的行程」列表：摘要（天数/条目数/每天前 3 条标题/更新时间/分享令牌），按最近修改倒序；`q` 命中标题/主题/日期/条目名/贴士 |
 | `GET /itineraries/{id}` | 需登录且为本人 | 卡片详情；不存在与非本人统一 404 |
 | `PATCH /itineraries/{id}` | 需登录且为本人 | 保存手工修改（标题 / 天 / 单条安排 / 贴士），分享令牌不变 |
+| `DELETE /itineraries/{id}` | 需登录且为本人 | 删除行程，同时清空消息里的 `itinerary_id` 引用；不存在与非本人统一 404 |
 | `GET /share/itinerary/{token}` | 免登录 | 分享页，只返回 `title/days/tips/createdAt` |
+
+前端页面：`/trips`（`ItinerariesView.vue`，侧边栏「我的行程」入口）——卡片列表、前端即时搜索（标题/主题/日期/条目名）、删除、「分享页」新开分享链接、「继续编辑」跳 `/chat?session=<会话>&itinerary=<行程>` 打开原会话并高亮定位该卡片。
+**路由路径必须用 `/trips` 不能用 `/itineraries`**：后者已被列表 API（`GET /itineraries`）占用，浏览器直接打开会命中接口返回 401 JSON 而不是页面（SPA 回退只在未匹配路由时生效）。
 
 约定：
 
@@ -132,6 +137,7 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 3. **`updatedAt != createdAt` 即"用户改过"**，卡片标题下显示"已编辑"。
 4. 分享页只读：`ItineraryCard` 的 `editable` 只在本人会话里传 `true`，编辑动作依赖登录态。
 5. 改卡片或编辑链路后回归：`pytest tests/test_itinerary_update.py -v`（结构校验 + 归属校验 + 历史恢复），前端 `npm run build`。
+6. **「我的行程」列表只返回摘要**（`utils/chat_history.list_itineraries`，不返回完整 `days`，只带每天前 3 条标题）；完整内容仍走详情接口。列表查询与删除都带 `user_id` 条件，非本人统一 404；删除行程会 `UPDATE messages SET itinerary_id = NULL`，避免历史消息挂悬空卡片 ID。回归：`pytest tests/test_itinerary_list.py -v`（10 条：摘要字段、按最近修改排序、关键词命中标题/主题/条目/贴士与大小写、归属隔离、删除清引用、损坏 `days_json` 容错）。
 
 ## 七、问询分析：热力图与资料缺口
 
@@ -315,3 +321,21 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 6. 测试：新增 `tests/test_chat_limits.py`（20 条，覆盖提问边界/空白裁剪、文件数量、字段类型与白名单清洗、单文件与合计长度、中间件声明长度/分块超限/重放/非法 Content-Length/豁免前缀/非 HTTP scope）；全量 `pytest tests/ -q` → 161 passed, 1 skipped；`npm run build` 通过。
 7. 真实服务端到端（临时注册用户，测后已删除，无残留会话）：4001 字提问 400、4000 字通过校验（带不存在 session_id 停在 404 证明不进模型）、6 个文件 400、单文件 50001 字 400（提示含文件名）、5 个文件合计 160000 字通过 / 165000 字 400、`query` 类型错误 422 且 detail 为可读中文、声明长度 2.1MB 与分块传输 2.1MB 均 413、带 1.5MB 未知字段的请求清洗后通过。
 8. 说明：本次只限制对话入参与请求体大小；模型调用配额/并发上限仍未做（见评审清单 P0 剩余项）。
+
+## 十一、行程提醒 / 路径规划 / 周边搜索（2026-12-31，第一批体验增强）
+
+**行程可行性检查**（`utils/itinerary_check.py`，纯规则不调外部接口）：
+- 接口：`GET /itineraries/{id}/check`（需登录且本人）、`GET /share/itinerary/{token}/check`（免登录）。返回 `{ok, summary, warnings:[{code, level, day, title, message}]}`，`level=warn` 为确定冲突/风险，`info` 为提醒，`day=0` 表示整体。
+- 规则：闭馆日冲突（按 `day.date` 推星期，命中周一闭馆的柳州博物馆/柳侯祠/工业博物馆/白莲洞/奇石馆/成团会议旧址/武工队旧址，科技馆周一、周二闭馆）；未写日期但含闭馆场馆给 `info` 提醒；一天总安排 ≥7 或游览点（景点/体验）≥4 提醒「行程偏满」；上午到下午都有带时间安排但 11:00–14:30 无美食/午餐项提醒「午餐空缺」；三江/融水/融安/鹿寨远郊景点与 ≥2 项其他安排同天提醒「远郊混排」。
+- **闭馆表 `CLOSURE_RULES`、远郊表 `FAR_RULES` 是规则源，知识库闭馆/距离变化要同步改这里并更新 `tests/test_itinerary_check.py`**（21 条）。卡片在列表视图顶部渲染提醒条（编辑态隐藏），保存后随 `updatedAt` 变化重拉。
+
+**路径规划与用时**（`utils/itinerary_route.py`）：
+- 接口：`GET /itineraries/{id}/routes`、`GET /share/itinerary/{token}/routes`。按天对**相邻已定位地点**调用高德方向接口：直线 ≤1.2km 先步行，否则驾车；步行规划失败退回驾车再试。返回 `segments[{fromIdx, toIdx, from, to, mode, modeLabel, distance(米), duration(秒), polyline, straightDistance}]` 与每天 `totalDistance/totalDuration/failed`。
+- 缓存：聊天库 `route_cache` 表，键 `v1:mode:起点坐标->终点坐标`；成功 30 天过期、失败写 fail 缓存 1 天；接口异常不写成功缓存。折线合并 `steps[].polyline` 后去重、等距抽稀到 ≤80 点。高德调用复用 `itinerary_geo._paced_call` 的全局 QPS 节流（与地点解析串行，同一把锁）。
+- 前端：`ItineraryCard.vue` 在相邻条目间显示「步行约 6 分钟 · 450 米」类路段行、每天底部显示「当天路程约 X 公里 · 驾车约 Y」，`ItineraryMap.vue` / `ItineraryPanMap.vue` 接收 `routes`（按天索引）优先画真实道路折线，缺路段退回两点直线；routes 晚于地图到达时 `ItineraryMap` 监听 `props.routes` 重绘。单测 `tests/test_itinerary_route.py`（15 条）。
+
+**周边/酒店锚点**（`agent/tools/agent_tools.py::search_nearby`）：
+- 入参 `keyword`（品类）、`anchor`（具体地点全名，经 `utils.itinerary_geo.resolve_place` 解析坐标）、`radius`（200–5000，默认 1000）；调用高德 `/v3/place/around`，`_fmt_poi` 增加「距离约 X」字段。`anchor` 必须具体，禁止「酒店/附近」泛指；定位不到/未配置/无结果/异常均有明确话术。
+- 已挂到 tour / food / itinerary 三个子智能体；三份提示词补充工具说明，itinerary 提示词新增「酒店锚点」写法：先 `search_nearby(品类, 酒店全名)` 取真实店名再写入 title。单测 `tests/test_search_nearby.py`（7 条）。
+
+回归：`pytest tests/test_itinerary_check.py tests/test_itinerary_route.py tests/test_search_nearby.py -v`；改卡片/地图后 `npm run build` 并实测打卡/地图折线。当前全量 215 passed, 1 skipped。

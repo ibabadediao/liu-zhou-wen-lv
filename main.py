@@ -52,6 +52,7 @@ from utils import auth, auth_guard
 from utils.chat_history import (
     add_message,
     create_session,
+    delete_itinerary,
     delete_session,
     delete_user_sessions,
     get_feedback_analytics,
@@ -62,6 +63,7 @@ from utils.chat_history import (
     get_retryable_message,
     get_session,
     get_stats,
+    list_itineraries,
     list_sessions,
     log_query,
     resolve_clarify_intent,
@@ -82,6 +84,7 @@ from utils.clarify import clarify_as_text
 from utils.error_messages import classify_stream_error
 from utils.stream_guard import HEARTBEAT_TAG, iter_with_watchdog
 from utils.file_reader import UPLOAD_ROOT, IMAGE_EXTS, is_allowed, read_file, save_uploaded_file
+from utils.itinerary_check import check_itinerary
 from utils.itinerary_geo import (
     BASE_MAP_MAX_SIZE,
     BASE_MAP_MAX_ZOOM,
@@ -90,6 +93,7 @@ from utils.itinerary_geo import (
     static_base_png,
     static_map_png,
 )
+from utils.itinerary_route import plan_itinerary_routes
 from utils.itinerary_schema import (
     ItineraryValidationError,
     clean_text,
@@ -717,6 +721,18 @@ def submit_feedback(message_id: int, payload: FeedbackRequest,
 
 # ============ 行程卡片接口 ============
 
+@app.get("/itineraries")
+def get_my_itineraries(
+    q: str | None = Query(default=None, max_length=60),
+    user: dict = Depends(auth.get_current_user),
+):
+    """
+    当前用户的行程列表(仅限本人), 按最近修改倒序; q 可按标题/主题/条目/贴士过滤。
+    只返回列表页需要的摘要(天数、条目数、每天前 3 条标题), 完整内容走 GET /itineraries/{id}
+    """
+    return list_itineraries(user["id"], q or "")
+
+
 @app.get("/itineraries/{itinerary_id}")
 def get_itinerary_detail(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
     """行程详情(仅限本人); 不存在或非本人统一返回 404, 避免探测他人行程"""
@@ -755,6 +771,14 @@ def update_itinerary_detail(itinerary_id: int, payload: ItineraryUpdateRequest,
     if not updated:
         raise HTTPException(status_code=404, detail="行程不存在")
     return updated
+
+
+@app.delete("/itineraries/{itinerary_id}")
+def remove_itinerary(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
+    """删除本人的行程(仅限本人); 不存在或非本人统一 404, 避免探测他人行程"""
+    if not delete_itinerary(itinerary_id, user["id"]):
+        raise HTTPException(status_code=404, detail="行程不存在")
+    return {"deleted": itinerary_id}
 
 
 @app.get("/share/itinerary/{token}")
@@ -814,6 +838,36 @@ def share_itinerary_map(token: str):
     if not item:
         raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
     return build_itinerary_map(item)
+
+
+@app.get("/itineraries/{itinerary_id}/check")
+def get_itinerary_check(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
+    """行程可行性检查(仅限本人): 闭馆日冲突/行程偏满/午餐空缺/远郊混排, 纯规则不调用外部接口"""
+    return check_itinerary(_owned_itinerary(itinerary_id, user))
+
+
+@app.get("/share/itinerary/{token}/check")
+def share_itinerary_check(token: str):
+    """分享页行程可行性检查(免登录, 凭分享令牌访问)"""
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    return check_itinerary(item)
+
+
+@app.get("/itineraries/{itinerary_id}/routes")
+def get_itinerary_routes(itinerary_id: int, user: dict = Depends(auth.get_current_user)):
+    """行程相邻地点之间的真实路线/距离/耗时(仅限本人), 步行≤1.2km 其余驾车, 结果有缓存"""
+    return plan_itinerary_routes(_owned_itinerary(itinerary_id, user))
+
+
+@app.get("/share/itinerary/{token}/routes")
+def share_itinerary_routes(token: str):
+    """分享页行程路线与用时(免登录, 凭分享令牌访问)"""
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    return plan_itinerary_routes(item)
 
 
 @app.get("/share/itinerary/{token}/map.png")

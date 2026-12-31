@@ -58,6 +58,7 @@
           :days="listDays"
           :selected-day="selectedDay"
           :active-key="activeKey || ''"
+          :routes="routes"
           @select="activeKey = $event"
         />
         <p v-if="sdkFailed" class="lz-map-note">
@@ -135,6 +136,8 @@ const props = defineProps({
   itinerary: { type: Object, required: true },
   // 分享页传 true: 走免登录的分享令牌接口
   share: { type: Boolean, default: false },
+  // 按天索引的真实路径规划结果(有折线时按真实道路画, 没有时退回两点直线)
+  routes: { type: Object, default: () => ({}) },
 })
 
 // 与后端 utils/itinerary_geo.DAY_COLORS 保持一致(同序同色), 静态图/交互图颜色统一
@@ -275,6 +278,22 @@ async function startInteractive() {
   }
 }
 
+/** 某天相邻两站之间的路线: 有真实规划折线就用折线, 否则退回两点直线 */
+function dayLinePaths(d) {
+  const pts = (d.points || []).filter((p) => p.resolved)
+  const segs = props.routes?.[d.day]?.segments || []
+  const lines = []
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    const seg = segs.find(
+      (s) => s.fromIdx === a.idx && s.toIdx === b.idx && Array.isArray(s.polyline) && s.polyline.length >= 2
+    )
+    lines.push(seg ? seg.polyline : [[a.lng, a.lat], [b.lng, b.lat]])
+  }
+  return lines
+}
+
 function renderOverlays(AMap) {
   if (!mapInstance) return
   if (overlays.length) {
@@ -285,10 +304,8 @@ function renderOverlays(AMap) {
 
   for (const d of listDays.value) {
     const color = colorOf(d.day)
-    const path = []
     for (const p of d.points) {
       if (!p.resolved) continue
-      path.push([p.lng, p.lat])
       const key = keyOf(d.day, p.idx)
       const marker = new AMap.Marker({
         position: [p.lng, p.lat],
@@ -304,7 +321,8 @@ function renderOverlays(AMap) {
       markerByKey[key] = marker
       overlays.push(marker)
     }
-    if (path.length >= 2) {
+    for (const path of dayLinePaths(d)) {
+      if (path.length < 2) continue
       overlays.push(
         new AMap.Polyline({
           path,
@@ -357,6 +375,17 @@ watch(selectedDay, () => {
     renderOverlays(window.AMap)
   }
 })
+
+// 真实路线晚于地图数据到达时, 重绘未加入的折线(优先使用真实道路路径)
+watch(
+  () => props.routes,
+  () => {
+    if (mode.value === 'interactive' && !sdkFailed.value && window.AMap && mapInstance) {
+      renderOverlays(window.AMap)
+    }
+  },
+  { deep: true }
+)
 
 watch(activeKey, (key) => {
   highlightPin(key)

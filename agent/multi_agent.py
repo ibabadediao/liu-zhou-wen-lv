@@ -16,7 +16,7 @@ from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
                                  load_itinerary_prompt, load_chitchat_prompt, load_router_prompt)
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location,
                                       get_current_date, list_documents, view_document,
-                                      search_places, web_search, emit_itinerary, ITINERARY_MARK,
+                                      search_places, search_nearby, web_search, emit_itinerary, ITINERARY_MARK,
                                       ask_user, ASK_USER_MARK)
 from agent.tools.middleware import monitor_tool, log_before_model
 
@@ -126,15 +126,15 @@ _DOC_TOOLS = [list_documents, view_document]   # 所有子 Agent 共享的文档
 tour_agent = create_agent(
     model=chat_model,
     system_prompt=load_tour_prompt(),
-    tools=[rag_summarize, get_weather, get_user_location, search_places, web_search,
-           ask_user] + _DOC_TOOLS,
+    tools=[rag_summarize, get_weather, get_user_location, search_places, search_nearby,
+           web_search, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
 food_agent = create_agent(
     model=chat_model,
     system_prompt=load_food_prompt(),
-    tools=[rag_summarize, get_user_location, search_places, web_search,
+    tools=[rag_summarize, get_user_location, search_places, search_nearby, web_search,
            ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
@@ -143,7 +143,7 @@ itinerary_agent = create_agent(
     model=chat_model,
     system_prompt=load_itinerary_prompt(),
     tools=[rag_summarize, get_current_date, get_weather, get_user_location,
-           search_places, emit_itinerary, ask_user] + _DOC_TOOLS,
+           search_places, search_nearby, emit_itinerary, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 

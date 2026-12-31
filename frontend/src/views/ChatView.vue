@@ -23,6 +23,13 @@
         新对话
       </button>
 
+      <button class="nav-entry" @click="router.push('/trips')">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" stroke-linecap="round" />
+        </svg>
+        我的行程
+      </button>
+
       <button v-if="auth.user?.is_admin" class="admin-entry" @click="router.push('/admin')">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="3" />
@@ -140,6 +147,7 @@
             <ItineraryCard
               v-if="m.itinerary"
               :itinerary="m.itinerary"
+              :data-itinerary-id="m.itinerary.id"
               editable
               @updated="(data) => (m.itinerary = data)"
             />
@@ -286,7 +294,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { feedbackApi, sessionApi, streamChat, uploadFile } from '../api'
 import { auth, logout } from '../store/auth'
 import { renderMarkdown } from '../utils/markdown'
@@ -321,6 +329,7 @@ function normalizeFiles(list) {
 }
 
 const router = useRouter()
+const route = useRoute()
 
 const sessions = ref([])
 const currentId = ref(null)
@@ -773,10 +782,35 @@ async function doLogout() {
   router.replace({ name: 'login' })
 }
 
+// 从「我的行程」跳来时定位到对应行程卡片并闪一下, 让用户一眼看到要编辑的内容
+function focusItinerary(id) {
+  const safeId = String(id).replace(/[^0-9]/g, '')
+  if (!safeId) return
+  nextTick(() => {
+    const el = document.querySelector(`[data-itinerary-id="${safeId}"]`)
+    if (!el) return
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.add('it-focus')
+    setTimeout(() => el.classList.remove('it-focus'), 2400)
+  })
+}
+
 onMounted(async () => {
   await refreshSessions()
-  if (sessions.value.length > 0) {
+  // 支持 /chat?session=xx&itinerary=yy: 从行程列表「继续编辑」进入时打开原会话并定位卡片
+  const wantSession = Number(route.query.session) || null
+  const exists = wantSession && sessions.value.some((s) => s.id === wantSession)
+  if (exists) {
+    await openSession(wantSession)
+  } else if (sessions.value.length > 0) {
     await openSession(sessions.value[0].id)
+  }
+  if (route.query.itinerary) {
+    focusItinerary(route.query.itinerary)
+  }
+  if (route.query.session || route.query.itinerary) {
+    // 处理完清掉查询参数: 之后点「新对话」刷新不会又跳回旧会话
+    router.replace({ name: 'chat' })
   }
 })
 </script>
@@ -857,6 +891,7 @@ onMounted(async () => {
   background: #2e2e2b;
 }
 
+.nav-entry,
 .admin-entry {
   display: flex;
   align-items: center;
@@ -874,6 +909,7 @@ onMounted(async () => {
   transition: background var(--dur-1) ease, border-color var(--dur-1) ease;
 }
 
+.nav-entry:hover,
 .admin-entry:hover {
   background: var(--bg-hover);
   border-color: var(--line-strong);
@@ -1751,6 +1787,21 @@ onMounted(async () => {
 
 .mask {
   display: none;
+}
+
+/* 从「我的行程」定位过来时, 行程卡片用一圈淡粉外扩提示, 2.4s 后消失 */
+.it-focus {
+  animation: itFocus 2.4s var(--ease-out);
+}
+
+@keyframes itFocus {
+  0%,
+  55% {
+    box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1.5px var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent, 0 0 0 1.5px transparent;
+  }
 }
 
 /* ============ 响应式 ============ */
