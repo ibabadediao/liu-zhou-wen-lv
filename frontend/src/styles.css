@@ -386,6 +386,65 @@ a:hover {
   display: block;
 }
 
+/* 换图标时从斜下方转入，接住屏幕上的圆形覆盖 */
+.theme-toggle.is-spinning svg {
+  animation: theme-toggle-turn 600ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+@keyframes theme-toggle-turn {
+  from {
+    transform: rotate(-80deg) scale(0.55);
+    opacity: 0.2;
+  }
+  to {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   主题切换：圆形覆盖
+   View Transitions 生成的过渡快照（见 store/theme.js 的 startViewTransition）。
+   新主题快照从主题按钮位置以圆形 clip 漫开，盖住微微后退压暗的旧快照。
+   --reveal-x / --reveal-y / --reveal-r 由 JS 写在 <html> 上，伪元素从根元素继承。
+   时长与 ThemeToggle 图标转动（600ms）对齐；缓动特意让中段舒展，圆边扫过整屏能被看清，
+   而不是前 150ms 就闪完。
+   ========================================================================== */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+  transform-origin: 50% 50%;
+  animation: theme-old 600ms cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+  animation: theme-new 600ms cubic-bezier(0.45, 0, 0.18, 1) both;
+}
+
+/* 旧画面在底下轻轻后退、压暗，让新主题像潮水一样从按钮漫上来 */
+@keyframes theme-old {
+  to {
+    transform: scale(1.012);
+    filter: brightness(0.9) saturate(0.94);
+  }
+}
+
+@keyframes theme-new {
+  from {
+    clip-path: circle(0px at var(--reveal-x, 50vw) var(--reveal-y, 50vh));
+  }
+  to {
+    clip-path: circle(var(--reveal-r, 150vmax) at var(--reveal-x, 50vw) var(--reveal-y, 50vh));
+  }
+}
+
 /* ==========================================================================
    通用原子
    ========================================================================== */
