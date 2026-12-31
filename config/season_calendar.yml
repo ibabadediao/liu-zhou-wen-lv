@@ -1,0 +1,140 @@
+# 柳州季节与节庆日历（当季推荐数据源）
+# 规则:
+#   - start / end 写成 "MM-DD" 表示每年重复（允许跨年, 如 11-01 至 02-20 表示 11 月到次年 2 月）
+#   - 写成 "YYYY-MM-DD" 表示特定年度日期, 过期后不再展示「即将开始」
+#   - approximate: true 表示日期为常年大致时段, 具体以当年官方公告为准
+# 修改后无需重启数据库: utils/season.py 按文件 mtime 自动重载
+updated_at: "2026-12-31"
+source_note: "整理自 data/30_专题_节庆活动日历.txt 与各景点/美食文档; 节庆具体日期每年不同, 以当年官方公告为准"
+
+items:
+  - id: zijing_flower
+    name: 洋紫荆花季
+    category: 花季
+    start: "03-10"
+    end: "04-15"
+    approximate: true
+    location: 市区街道与公园（弯塘路、文惠路、三中路、柳侯公园、窑埠古镇一带）
+    summary: 柳州春天的主角, 满城洋紫荆成片盛开, 街道、江边与古建同框最出片。
+    tip: 清晨和傍晚光线最好; 花期内市区路堵, 建议步行或坐公交穿行花街。
+    source: 12_景点_紫荆花季赏花指南
+  - id: spring_festival
+    name: 春节民俗（龙王出游、坡会）
+    category: 节庆
+    start: "01-20"
+    end: "02-25"
+    approximate: true
+    location: 市区与融水、三江各乡镇
+    summary: 春节期间有龙王出游、醒狮、芦笙坡会等民俗活动, 年味浓。
+    tip: 具体场次与日期每年不同, 出行前查当地官方公告。
+    source: 30_专题_节庆活动日历
+  - id: sanyuesan
+    name: 广西三月三
+    category: 节庆
+    start: "04-01"
+    end: "04-25"
+    approximate: true
+    location: 市区（鱼峰歌圩）、三江（花炮节、多耶音乐节）、融水
+    summary: 广西传统歌节, 鱼峰歌圩山歌对唱、三江抢花炮与多耶音乐节、程阳八寨民俗轮番上演。
+    tip: 节庆期间常配套景区门票减免、文旅直通车与消费券, 以当年官方公告为准; 住宿要提前订。
+    source: 30_专题_节庆活动日历
+  - id: spring_tea
+    name: 布央仙人山春茶季
+    category: 户外
+    start: "03-15"
+    end: "05-15"
+    approximate: true
+    location: 三江侗族自治县布央仙人山
+    summary: 高山茶园采茶制茶、云海日出, 适合看日出与露营。
+    tip: 山上早晚温差大, 带件外套; 看云海需早起。
+    source: 28_景点_三江县城与融安石门仙湖
+  - id: liujiang_water_carnival
+    name: 柳州水上狂欢节
+    category: 节庆
+    start: "09-15"
+    end: "10-15"
+    approximate: true
+    location: 市区柳江沿岸
+    summary: 国际水上休闲运动会与亲水活动, 江边热闹, 适合亲子。
+    tip: 具体日期与活动安排以当年公告为准, 江边观赛注意防晒与保暖。
+    source: 30_专题_节庆活动日历
+  - id: duoye_festival
+    name: 三江侗族多耶节
+    category: 节庆
+    start: "09-28"
+    end: "10-06"
+    approximate: true
+    location: 三江侗族自治县（程阳八寨、县城多耶广场）
+    summary: 侗族大歌比赛、多耶展演、百家宴; 第二十三届为 2026-09-30 至 10-05。
+    tip: 节庆期间核心景区常配套免门票政策, 以当年公告为准; 三江住宿紧张要早订。
+    source: 30_专题_节庆活动日历
+  - id: qishi_festival
+    name: 柳州奇石节
+    category: 节庆
+    start: "10-25"
+    end: "11-05"
+    approximate: true
+    location: 柳州奇石馆（主会场）、海川奇石城（分会场）
+    summary: 奇石展销与拍卖, 免费开放, 有夜间开放; 第十四届为 2026-10-31 至 11-02。
+    tip: 奇石馆平时周一闭馆, 节庆期间以官方安排为准。
+    source: 27_景点_奇石文化与工业文创
+  - id: damiao_festival
+    name: 融水芦笙斗马节
+    category: 节庆
+    start: "11-20"
+    end: "11-30"
+    approximate: true
+    location: 融水苗族自治县
+    summary: 苗族芦笙踩堂与斗马, 苗乡一年中最热闹的节庆之一; 第二十四届为 2026-11-27 至 29。
+    tip: 节庆期间融水住宿紧张, 自驾注意山区路况。
+    source: 30_专题_节庆活动日历
+  - id: rongan_kumquat
+    name: 融安金桔季
+    category: 时令美食
+    start: "11-01"
+    end: "02-20"
+    approximate: true
+    location: 融安县
+    summary: 融安是「中国金桔之乡」, 秋冬到次年春天可采摘、买金桔制品。
+    tip: 金桔季跨年, 11 月到次年 2 月都能买到新鲜金桔。
+    source: 30_专题_节庆活动日历
+  - id: fenghuanghe_hotspring
+    name: 凤凰河温泉泡汤季
+    category: 户外
+    start: "11-01"
+    end: "02-28"
+    approximate: true
+    location: 柳江区洛满镇凤凰河御品堂
+    summary: 天气转凉后泡温泉正合适, 成人约 168 元, 周末建议提前预订。
+    tip: 开放约 10:00-22:00, 电话 0772-3826666。
+    source: 35_实用_温泉露营与民宿
+  - id: krely_water_park
+    name: 克里湾水乐园玩水季
+    category: 户外
+    start: "06-01"
+    end: "10-07"
+    approximate: true
+    location: 鱼峰区九子岭大道 36 号
+    summary: 柳州最大的水上乐园, 季节性开放（约每年 6-10 月）, 票价约 78-128 元。
+    tip: 冬季通常闭园; 周末人多, 建议错峰。
+    source: 27_景点_奇石文化与工业文创
+  - id: baipeng_lotus
+    name: 百朋荷花季
+    category: 花季
+    start: "06-10"
+    end: "07-20"
+    approximate: true
+    location: 柳江区百朋镇下伦屯
+    summary: 「中国玉藕之乡」, 6-7 月荷花盛放, 免费开放。
+    tip: 清晨荷花最精神; 咨询 0772-7498212。
+    source: 29_景点_红色旅游与乡村田园
+  - id: danzhou_pomelo
+    name: 丹洲沙田柚季
+    category: 时令美食
+    start: "10-01"
+    end: "11-30"
+    approximate: true
+    location: 三江侗族自治县丹洲古镇
+    summary: 丹洲是沙田柚之乡, 秋季上岛可尝柚子与柚子主题体验。
+    tip: 进古镇需乘渡船, 门票含过渡船票约 10 元。
+    source: 28_景点_三江县城与融安石门仙湖

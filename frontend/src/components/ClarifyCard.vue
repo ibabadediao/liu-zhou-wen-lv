@@ -324,15 +324,15 @@ function submit() {
   padding: 7px 14px;
   font-size: 13px;
   font-weight: 500;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
   border-radius: var(--r-2);
   transition: background var(--dur-1) ease, opacity var(--dur-1) ease;
   cursor: pointer;
 }
 
 .cl-submit:hover:not(:disabled) {
-  background: #2e2e2b;
+  background: var(--solid-hover);
 }
 
 .cl-submit:disabled {

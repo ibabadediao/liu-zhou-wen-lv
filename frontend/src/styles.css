@@ -20,6 +20,45 @@
   --gold: #a2802f; /* 金 */
   --brick: #a83a2e; /* 红 */
 
+  /* ---- 实心操作（主按钮 / 徽标）：与墨青文字解耦，夜间模式可反相 ---- */
+  --solid: #1d2c31;
+  --solid-hover: #2c3d43;
+  --solid-fg: #ffffff;
+  --mark-bg: #1d2c31; /* logo 方块：两个主题都保持深色，粉花才立得住 */
+
+  /* ---- 浮层 / 提示 ---- */
+  --scrim: rgba(12, 26, 28, 0.42);
+  --toast-bg: rgba(20, 33, 30, 0.92);
+  --toast-fg: #f3f8f7;
+  --topbar-bg: rgba(255, 255, 255, 0.72);
+
+  /* ---- 表单底 / 地图底 ---- */
+  --field-bg: #fbfdfc;
+  --map-bg: #eef4f3;
+  --map-veil: rgba(238, 244, 243, 0.86);
+
+  /* ---- 信息色（后台标签 / 图表） ---- */
+  --info: #2c6e8f;
+  --info-soft: #e6f2f8;
+  --violet: #6b4a9c;
+  --violet-soft: #efe8f8;
+  --chart-2: #9fd8c9;
+
+  /* ---- 登录页左侧自然色插画 ---- */
+  --wash-1: #eaf4fa;
+  --wash-2: #e2f0f1;
+  --wash-3: #dceeeb;
+  --wash-4: #e2f1e8;
+  --river-bed: #c3e0e4;
+  --river-flow: #6fa9b4;
+  --flower-hi: #f4c8d7;
+  --seg-bg: #dfeef0;
+
+  /* ---- 滚动条 ---- */
+  --scroll-thumb: #c3d9db;
+  --scroll-thumb-hover: #a6c3c6;
+  --spinner-track: rgba(255, 255, 255, 0.4);
+
   /* ---- 表面：青白 + 清雅淡色 ---- */
   --bg: #f8fbfa; /* 青白 */
   --bg-sunken: #e2f0f0; /* 碧水青白主色面：左栏整面 */
@@ -113,6 +152,112 @@
 }
 
 /* ==========================================================================
+   夜间模式
+   夜里看柳江：深墨青底 + 碧水青提亮 + 紫荆粉点缀。
+   与白天同一套色相关系（蓝天→碧水→柳绿），只是整体压暗、把文字翻成墨白。
+   由 <html data-theme="dark"> 触发，见 src/store/theme.js
+   ========================================================================== */
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 自然色：夜里水色比天光亮一档 */
+  --sky: #0f1c24;
+  --water: #6fa9b4;
+  --water-deep: #93cad3;
+  --water-soft: #17363b;
+  --willow: #84b27e;
+  --gold: #cfa85c;
+  --brick: #e07a6c;
+
+  /* 表面：深墨青 */
+  --bg: #0d1517;
+  --bg-sunken: #111d20;
+  --bg-hover: #1b2c30;
+  --card: #152125;
+  --card-hi: #19272b;
+  --bg-paper: #121e21;
+
+  /* 文字：墨白 */
+  --ink: #e9f1f0;
+  --ink-soft: #c3d2d2;
+  --ink-mid: #a6b8b9;
+  --muted: #8da2a3;
+  --faint: #617578;
+
+  /* 线 */
+  --line: #223338;
+  --line-strong: #33494f;
+
+  /* 点缀：紫荆粉在深底上要再亮一点才够读 */
+  --accent: #d98aa5;
+  --accent-deep: #f0aec4;
+  --accent-soft: #33202b;
+
+  /* 语义色 */
+  --ok: #7fb47c;
+  --warn: #d2ab5e;
+  --danger: #ec8d80;
+  --ok-soft: #17261c;
+  --warn-soft: #2a2417;
+  --danger-soft: #2f1a19;
+
+  --info: #7fb9d6;
+  --info-soft: #142731;
+  --violet: #b79be0;
+  --violet-soft: #251e33;
+  --chart-2: #3d6b73;
+
+  /* 主操作反相：深底上用浅色实心按钮 */
+  --solid: #e6efee;
+  --solid-hover: #ffffff;
+  --solid-fg: #0e1719;
+  --mark-bg: #21383d;
+
+  --scrim: rgba(4, 10, 12, 0.62);
+  --toast-bg: #2a3d42;
+  --toast-fg: #eef4f3;
+  --topbar-bg: rgba(13, 21, 23, 0.82);
+
+  --field-bg: #111d20;
+  --map-bg: #101c1f;
+  --map-veil: rgba(13, 21, 23, 0.86);
+
+  /* 登录页插画：夜空 → 夜江 → 暗绿岸 */
+  --wash-1: #0f1c24;
+  --wash-2: #10262b;
+  --wash-3: #0f2523;
+  --wash-4: #102620;
+  --river-bed: #2b5a63;
+  --river-flow: #5a97a3;
+  --flower-hi: #5c3142;
+  --seg-bg: #16292d;
+
+  /* 旧变量别名：映射到墨白 / 深青 */
+  --teal-900: #e9f1f0;
+  --teal-800: #dfeaea;
+  --teal-700: #9fc0c6;
+  --teal-600: #7ea4ad;
+  --teal-100: #1a2c31;
+  --pink: var(--accent);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 2px 10px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-hard: 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+
+  --scroll-thumb: #2b4046;
+  --scroll-thumb-hover: #3a555c;
+  --spinner-track: rgba(0, 0, 0, 0.28);
+}
+
+/* 地图底图是浅色瓦片：夜里压暗一点，别在深色页面上刺眼 */
+:root[data-theme='dark'] .lz-map-canvas,
+:root[data-theme='dark'] .lz-pan-base {
+  filter: brightness(0.82) saturate(0.86);
+}
+
+/* ==========================================================================
    基础
    ========================================================================== */
 
@@ -196,19 +341,49 @@ a:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #c3d9db;
+  background: var(--scroll-thumb);
   border-radius: 999px;
   border: 3px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a6c3c6;
+  background: var(--scroll-thumb-hover);
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ==========================================================================
+   主题切换按钮（全站共用，见 components/ThemeToggle.vue）
+   ========================================================================== */
+
+.theme-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  color: var(--muted);
+  background: var(--card);
+  transition:
+    background var(--dur-1) ease,
+    color var(--dur-1) ease,
+    border-color var(--dur-1) ease;
+}
+
+.theme-toggle:hover {
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+}
+
+.theme-toggle svg {
+  display: block;
 }
 
 /* ==========================================================================

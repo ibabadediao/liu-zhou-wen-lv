@@ -159,6 +159,45 @@ def _init_db():
                 "CREATE INDEX IF NOT EXISTS idx_feedback_rating ON message_feedback(rating)"
             )
 
+            # 用户长期偏好: 跨会话记住同行人/预算/忌口等(由用户手动设置或 AI 通过 remember_preference 工具保存),
+            # 每次对话前置进 system 消息; 键限定见 utils.preferences.PREF_FIELDS
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_preferences (
+                    user_id    INTEGER NOT NULL,
+                    pref_key   TEXT NOT NULL,
+                    pref_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, pref_key)
+                )
+            """)
+
+            # 资料补充任务: 由「资料缺口聚类」与「点踩聚类」生成的待补资料清单,
+            # task_key 去重(重复生成只累加次数与示例), 状态 open/claimed/done/dropped
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS kb_tasks (
+                    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_key         TEXT NOT NULL UNIQUE,
+                    title            TEXT NOT NULL,
+                    topic            TEXT,
+                    source           TEXT NOT NULL DEFAULT 'gap',
+                    status           TEXT NOT NULL DEFAULT 'open',
+                    priority         TEXT NOT NULL DEFAULT 'normal',
+                    question         TEXT,
+                    examples         TEXT,
+                    count            INTEGER NOT NULL DEFAULT 1,
+                    reasons          TEXT,
+                    suggested_source TEXT,
+                    assignee         TEXT,
+                    note             TEXT,
+                    created_at       TEXT NOT NULL,
+                    updated_at       TEXT NOT NULL,
+                    last_seen        TEXT
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kb_tasks_status ON kb_tasks(status)"
+            )
+
             # 旧库迁移: 消息表增加 itinerary_id, 让助手消息直接关联它产出的行程卡片
             if "itinerary_id" not in msg_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN itinerary_id INTEGER")

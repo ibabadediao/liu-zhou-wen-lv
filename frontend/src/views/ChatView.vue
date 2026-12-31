@@ -30,6 +30,14 @@
         我的行程
       </button>
 
+      <button class="nav-entry" @click="showPrefs = true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="8" r="3.4" />
+          <path d="M5 20c1.4-3.6 4-5.4 7-5.4s5.6 1.8 7 5.4" stroke-linecap="round" />
+        </svg>
+        我的偏好
+      </button>
+
       <button v-if="auth.user?.is_admin" class="admin-entry" @click="router.push('/admin')">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="3" />
@@ -86,6 +94,7 @@
           <h1>{{ currentTitle }}</h1>
           <span class="status"><i></i> 智能体在线</span>
         </div>
+        <ThemeToggle class="top-theme" />
       </header>
 
       <section ref="scroller" class="messages">
@@ -94,6 +103,20 @@
           <p class="hero-sub">景点、螺蛳粉、两日游路线，或者只是聊聊天气，都可以。</p>
           <div class="chips">
             <button v-for="c in suggestions" :key="c" @click="send(c)">{{ c }}</button>
+          </div>
+          <!-- 当季看点: 来自季节日历接口(今天在办/未来 30 天将开始的花季、节庆与时令) -->
+          <div v-if="seasonPicks.length" class="season-strip">
+            <span class="season-label">{{ seasonLabel }}</span>
+            <button
+              v-for="s in seasonPicks"
+              :key="s.id"
+              type="button"
+              class="season-chip"
+              :title="s.summary"
+              @click="send(`${s.name}是什么？最近去柳州合适吗？`)"
+            >
+              {{ s.name }}<em>{{ s.category }}</em>
+            </button>
           </div>
         </div>
 
@@ -138,6 +161,15 @@
               <p v-else class="plain">{{ m.content }}</p>
               <span v-if="m.streaming" class="caret"></span>
             </div>
+            <!-- 用户消息悬停/常驻复制入口: 部分内嵌浏览器会拦截文本拖选, 按钮兜底保证能复制 -->
+            <div v-if="m.role === 'user' && m.content && !m.streaming" class="msg-copy-row">
+              <button
+                type="button"
+                class="copy-btn"
+                :class="{ done: copiedKey === 'u' + i }"
+                @click="copyText(m.content, 'u' + i)"
+              >{{ copiedKey === 'u' + i ? '已复制' : '复制' }}</button>
+            </div>
             <ClarifyCard
               v-if="m.clarify"
               :clarify="m.clarify"
@@ -169,6 +201,12 @@
               class="fb"
             >
               <div class="fb-row">
+                <button
+                  type="button"
+                  class="fb-btn"
+                  :class="{ on: copiedKey === 'a' + m.id }"
+                  @click="copyText(m.content, 'a' + m.id)"
+                >{{ copiedKey === 'a' + m.id ? '已复制' : '复制' }}</button>
                 <button
                   class="fb-btn"
                   :class="{ on: m.feedback?.rating === 1 }"
@@ -289,17 +327,21 @@
         <div v-if="toast" class="toast">{{ toast }}</div>
       </transition>
     </main>
+
+    <PreferencesPanel v-if="showPrefs" @close="showPrefs = false" />
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { feedbackApi, sessionApi, streamChat, uploadFile } from '../api'
+import { feedbackApi, seasonApi, sessionApi, streamChat, uploadFile } from '../api'
 import { auth, logout } from '../store/auth'
 import { renderMarkdown } from '../utils/markdown'
 import ItineraryCard from '../components/ItineraryCard.vue'
 import ClarifyCard from '../components/ClarifyCard.vue'
+import PreferencesPanel from '../components/PreferencesPanel.vue'
+import ThemeToggle from '../components/ThemeToggle.vue'
 
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']
 
@@ -366,6 +408,10 @@ const draftReasons = ref([])
 const draftComment = ref('')
 const savingFeedback = ref(false)
 
+// 复制反馈: copiedKey 标记刚复制过的消息, 1.6s 后恢复; 兼容剪贴板不可用的非安全上下文
+const copiedKey = ref('')
+let copiedTimer = null
+
 let toastTimer = null
 
 const suggestions = [
@@ -374,6 +420,27 @@ const suggestions = [
   '帮我规划柳州两日游',
   '柳州今天天气怎么样？',
 ]
+
+// ===== 我的偏好弹窗 & 当季看点 =====
+const showPrefs = ref(false)
+const season = ref(null)
+const seasonPicks = computed(() => {
+  const s = season.value
+  if (!s) return []
+  return [...(s.active || []), ...(s.upcoming || [])].slice(0, 4)
+})
+const seasonLabel = computed(() =>
+  season.value ? `当季看点 · ${season.value.season}季` : ''
+)
+
+async function loadSeason() {
+  try {
+    season.value = await seasonApi.get(30)
+  } catch {
+    // 当季推荐只是欢迎区的附加信息, 失败时静默不显示
+    season.value = null
+  }
+}
 
 const initial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
 const currentTitle = computed(
@@ -384,6 +451,34 @@ function showToast(message) {
   toast.value = message
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => (toast.value = ''), 2600)
+}
+
+async function copyText(text, key) {
+  if (!text) return
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      // http 内网地址或内嵌 webview 下 Clipboard API 不可用, 退回 textarea + execCommand
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.top = '-9999px'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      if (!ok) throw new Error('copy failed')
+    }
+    copiedKey.value = key
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => (copiedKey.value = ''), 1600)
+  } catch {
+    // 仍失败时用弹窗给出可手动复制的全文, 不让复制入口失效
+    window.prompt('复制下面的内容：', text)
+  }
 }
 
 function handleUnauthorized() {
@@ -796,6 +891,7 @@ function focusItinerary(id) {
 }
 
 onMounted(async () => {
+  loadSeason()
   await refreshSessions()
   // 支持 /chat?session=xx&itinerary=yy: 从行程列表「继续编辑」进入时打开原会话并定位卡片
   const wantSession = Number(route.query.session) || null
@@ -849,8 +945,8 @@ onMounted(async () => {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
 }
 
 .brand-text {
@@ -882,13 +978,13 @@ onMounted(async () => {
   border-radius: var(--r-2);
   font-size: 13px;
   font-weight: 500;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
   transition: background var(--dur-1) ease;
 }
 
 .new-chat:hover {
-  background: #2e2e2b;
+  background: var(--solid-hover);
 }
 
 .nav-entry,
@@ -1024,8 +1120,8 @@ onMounted(async () => {
   border-radius: 50%;
   font-size: 12px;
   font-weight: 600;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
 }
 
 .user-meta {
@@ -1101,6 +1197,10 @@ onMounted(async () => {
   align-items: center;
   gap: 12px;
   min-width: 0;
+}
+
+.top-theme {
+  margin-left: auto;
 }
 
 .top-title h1 {
@@ -1194,6 +1294,47 @@ onMounted(async () => {
   border-color: var(--line-strong);
 }
 
+/* 当季看点: 欢迎区的节庆/花季/时令快捷入口 */
+.season-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.season-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.season-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  font-size: 12px;
+  color: var(--teal-700, #0e7c6b);
+  background: var(--teal-100, #e6f6f2);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all var(--dur-1) ease;
+}
+
+.season-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.season-chip:hover {
+  background: var(--card);
+  border-color: var(--teal-700, #0e7c6b);
+}
+
 .msg {
   display: flex;
   gap: 10px;
@@ -1219,8 +1360,8 @@ onMounted(async () => {
 }
 
 .msg.assistant .msg-avatar {
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
 }
 
 .msg.user .msg-avatar {
@@ -1258,6 +1399,43 @@ onMounted(async () => {
   color: var(--ink);
   background: var(--bg-hover);
   border-top-right-radius: var(--r-1);
+}
+
+/* 消息文本始终可选: 个别内嵌 webview/浏览器扩展会带入 user-select:none, 这里显式声明回来 */
+.bubble,
+.bubble .plain,
+.bubble .md,
+.process-body {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  cursor: text;
+}
+
+.msg-copy-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.copy-btn {
+  padding: 1px 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.copy-btn:hover {
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--line);
+}
+
+.copy-btn.done {
+  color: var(--ok);
+  background: var(--ok-soft);
 }
 
 .plain {
@@ -1416,9 +1594,9 @@ onMounted(async () => {
 
 /* 点踩选中用暖色, 与"有用"的绿色区分开, 一眼能看出态度 */
 .fb-btn.on.down {
-  color: #b4573c;
-  background: #fdf0ea;
-  border-color: #f4d6c8;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--line-strong);
 }
 
 .fb-btn:disabled {
@@ -1523,8 +1701,8 @@ onMounted(async () => {
 .fb-submit {
   padding: 5px 14px;
   font-size: 12.5px;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
   border-radius: var(--r-1);
 }
 
@@ -1728,13 +1906,13 @@ onMounted(async () => {
   height: 34px;
   flex-shrink: 0;
   border-radius: var(--r-2);
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
   transition: background var(--dur-1) ease, opacity var(--dur-1) ease;
 }
 
 .send:hover:not(:disabled) {
-  background: #2e2e2b;
+  background: var(--solid-hover);
 }
 
 .send:disabled {
@@ -1756,7 +1934,7 @@ onMounted(async () => {
 }
 
 .footnote .char-count.limit {
-  color: #b4472b;
+  color: var(--danger);
 }
 
 /* ============ 提示 ============ */
@@ -1767,8 +1945,8 @@ onMounted(async () => {
   transform: translateX(-50%);
   padding: 10px 18px;
   font-size: 13px;
-  color: #fff;
-  background: rgba(20, 33, 30, 0.9);
+  color: var(--toast-fg);
+  background: var(--toast-bg);
   border-radius: 10px;
   box-shadow: var(--shadow-md);
   backdrop-filter: blur(6px);
@@ -1826,7 +2004,7 @@ onMounted(async () => {
     position: fixed;
     inset: 0;
     z-index: 20;
-    background: rgba(8, 49, 43, 0.42);
+    background: var(--scrim);
     backdrop-filter: blur(2px);
   }
 

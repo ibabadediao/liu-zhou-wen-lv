@@ -15,8 +15,10 @@
         <button :class="{ active: tab === 'kb' }" @click="openTab('kb')">知识库</button>
         <button :class="{ active: tab === 'users' }" @click="openTab('users')">用户管理</button>
         <button :class="{ active: tab === 'stats' }" @click="openTab('stats')">数据看板</button>
+        <button :class="{ active: tab === 'tasks' }" @click="openTab('tasks')">资料任务</button>
         <button :class="{ active: tab === 'settings' }" @click="openTab('settings')">系统配置</button>
       </div>
+      <ThemeToggle class="top-theme" />
     </header>
 
     <main class="content">
@@ -504,7 +506,7 @@
         </section>
       </template>
 
-      <template v-else>
+      <template v-else-if="tab === 'settings'">
         <section class="list-card">
           <div class="list-head">
             <div>
@@ -554,6 +556,135 @@
 
           <div v-if="settingsLoading" class="empty">加载中…</div>
           <textarea v-else v-model="promptDraft" class="prompt-area" rows="13"></textarea>
+        </section>
+      </template>
+
+      <template v-else-if="tab === 'tasks'">
+        <section class="list-card">
+          <div class="list-head">
+            <div>
+              <h2>资料补充任务</h2>
+              <span class="hint">
+                把「资料缺口」和用户点踩问题转成可领取、可完成的任务；完成后到知识库页补文档并补评测题
+              </span>
+            </div>
+            <div class="an-tools">
+              <select v-model.number="kbTaskDays" class="type-select" aria-label="统计范围">
+                <option :value="7">近 7 天</option>
+                <option :value="30">近 30 天</option>
+                <option :value="90">近 90 天</option>
+              </select>
+              <button class="batch-btn" :disabled="kbTaskBusy" @click="generateKbTasks">
+                <span v-if="!kbTaskBusy">生成任务</span>
+                <span v-else class="mini-spinner dark"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="task-summary">
+            <button
+              v-for="s in KB_TASK_STATUSES"
+              :key="s.key"
+              class="task-stat"
+              :class="{ active: kbTaskFilter === s.key }"
+              @click="setTaskFilter(s.key)"
+            >
+              <span class="task-stat-num">
+                {{ s.key ? (kbTaskSummary[s.key] || 0) : (kbTaskSummary.total || 0) }}
+              </span>
+              <span class="task-stat-label">{{ s.label }}</span>
+            </button>
+          </div>
+
+          <div class="toolbar">
+            <input
+              v-model="kbTaskKeyword"
+              class="search"
+              placeholder="搜索任务标题、原提问或主题…"
+              @keyup.enter="loadKbTasks"
+            />
+            <button class="batch-btn" :disabled="kbTaskLoading" @click="loadKbTasks">
+              <span v-if="!kbTaskLoading">筛选</span>
+              <span v-else class="mini-spinner dark"></span>
+            </button>
+          </div>
+
+          <div v-if="kbTaskLoading && !kbTasks.length" class="empty">加载中…</div>
+          <div v-else-if="!kbTasks.length" class="empty">
+            当前筛选下没有任务。点右上角「生成任务」，会把近 {{ kbTaskDays }} 天的资料缺口与点踩问题汇总成待补清单。
+          </div>
+          <ul v-else class="task-list">
+            <li
+              v-for="t in kbTasks"
+              :key="t.id"
+              class="task-item"
+              :class="[t.status, t.priority]"
+            >
+              <div class="task-main">
+                <div class="task-top">
+                  <span class="task-title">{{ t.title }}</span>
+                  <span class="task-badge prio" :class="t.priority">{{ t.priorityLabel }}优先</span>
+                  <span class="task-badge src" :class="t.source">{{ t.sourceLabel }}</span>
+                  <span class="task-badge status" :class="t.status">{{ t.statusLabel }}</span>
+                  <span class="task-count">×{{ t.count }}</span>
+                </div>
+                <div v-if="t.question && t.question !== t.title" class="task-sub">
+                  原提问：{{ t.question }}
+                </div>
+                <div v-if="t.examples.length" class="task-sub">
+                  同类问法：{{ t.examples.join(' / ') }}
+                </div>
+                <div v-if="t.reasons.length" class="task-sub">
+                  点踩原因：{{ t.reasons.join('、') }}
+                </div>
+                <div v-if="t.suggestedSource" class="task-suggest">建议：{{ t.suggestedSource }}</div>
+                <div v-if="t.assignee || t.note" class="task-meta">
+                  <span v-if="t.assignee">负责人：{{ t.assignee }}</span>
+                  <span v-if="t.note">备注：{{ t.note }}</span>
+                </div>
+                <div class="task-meta dim">
+                  最近出现 {{ shortTime(t.lastSeen) }} · 创建 {{ shortTime(t.createdAt) }}
+                </div>
+              </div>
+              <div class="task-actions">
+                <button
+                  v-if="t.status === 'open'"
+                  class="task-btn"
+                  :disabled="kbTaskActing === t.id"
+                  @click="claimKbTask(t)"
+                >领取</button>
+                <button
+                  v-if="t.status !== 'done'"
+                  class="task-btn primary"
+                  :disabled="kbTaskActing === t.id"
+                  @click="completeKbTask(t)"
+                >完成</button>
+                <button
+                  v-if="t.status === 'done'"
+                  class="task-btn"
+                  :disabled="kbTaskActing === t.id"
+                  @click="completeKbTask(t)"
+                >改备注</button>
+                <button
+                  v-if="t.status !== 'open'"
+                  class="task-btn"
+                  :disabled="kbTaskActing === t.id"
+                  @click="reopenKbTask(t)"
+                >重开</button>
+                <button
+                  v-if="t.status === 'open' || t.status === 'claimed'"
+                  class="task-btn"
+                  :disabled="kbTaskActing === t.id"
+                  @click="dropKbTask(t)"
+                >忽略</button>
+                <button
+                  class="task-btn danger"
+                  :disabled="kbTaskActing === t.id"
+                  @click="removeKbTask(t)"
+                >删除</button>
+              </div>
+            </li>
+          </ul>
         </section>
       </template>
     </main>
@@ -612,7 +743,8 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { authApi, analyticsApi, feedbackApi, kbApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
+import { authApi, analyticsApi, feedbackApi, kbApi, kbTaskApi, settingsApi, statsApi, uploadKbDocument, userApi } from '../api'
+import ThemeToggle from '../components/ThemeToggle.vue'
 
 const router = useRouter()
 
@@ -669,6 +801,24 @@ const anDays = ref(30)
 // 答案反馈统计, 与问询分析同时加载(两个接口都由用户行为驱动, 放一起看才有意义)
 const fb = ref(null)
 
+// 资料任务(资料缺口 + 点踩聚类 -> 可领取的补充任务)
+const KB_TASK_STATUSES = [
+  { key: '', label: '全部' },
+  { key: 'open', label: '待处理' },
+  { key: 'claimed', label: '进行中' },
+  { key: 'done', label: '已完成' },
+  { key: 'dropped', label: '已忽略' },
+]
+const kbTasks = ref([])
+const kbTaskSummary = ref({})
+const kbTaskFilter = ref('')
+const kbTaskKeyword = ref('')
+const kbTaskDays = ref(30)
+const kbTaskLoading = ref(false)
+const kbTaskLoaded = ref(false)
+const kbTaskBusy = ref(false)
+const kbTaskActing = ref(0)
+
 // 系统配置
 const settings = ref(null)
 const settingFields = ref([])
@@ -683,6 +833,7 @@ const headerCount = computed(() => {
   if (tab.value === 'kb') return `${documents.value.length} 个文档`
   if (tab.value === 'users') return `${users.value.length} 个用户`
   if (tab.value === 'stats') return '运营概览'
+  if (tab.value === 'tasks') return `${kbTaskSummary.value.total || 0} 个任务`
   return '系统配置'
 })
 
@@ -703,6 +854,7 @@ function openTab(name) {
     if (!an.value) loadAnalytics()
   }
   if (name === 'settings' && !settings.value) loadSettings()
+  if (name === 'tasks' && !kbTaskLoaded.value) loadKbTasks()
 }
 
 // 未入库文档数量: 决定「批量入库」按钮是否可用
@@ -1127,6 +1279,93 @@ async function savePrompt() {
   }
 }
 
+async function loadKbTasks() {
+  kbTaskLoading.value = true
+  try {
+    const data = await kbTaskApi.list({
+      status: kbTaskFilter.value,
+      q: kbTaskKeyword.value.trim(),
+    })
+    kbTasks.value = data.tasks || []
+    kbTaskSummary.value = data.summary || {}
+    kbTaskLoaded.value = true
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '加载资料任务失败')
+  } finally {
+    kbTaskLoading.value = false
+  }
+}
+
+function setTaskFilter(key) {
+  if (kbTaskFilter.value === key) return
+  kbTaskFilter.value = key
+  loadKbTasks()
+}
+
+async function generateKbTasks() {
+  kbTaskBusy.value = true
+  try {
+    const res = await kbTaskApi.generate(kbTaskDays.value)
+    kbTasks.value = res.tasks || []
+    kbTaskSummary.value = res.summary || {}
+    kbTaskLoaded.value = true
+    showToast(`已汇总近 ${kbTaskDays.value} 天反馈：新建 ${res.created} 条，更新 ${res.updated} 条`)
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '生成任务失败')
+  } finally {
+    kbTaskBusy.value = false
+  }
+}
+
+async function runTaskAction(task, action, okMsg) {
+  kbTaskActing.value = task.id
+  try {
+    const res = await action()
+    if (res && res.summary) kbTaskSummary.value = res.summary
+    showToast(okMsg)
+    await loadKbTasks()
+  } catch (e) {
+    if (isUnauthorized(e)) return
+    showToast(e.message || '操作失败')
+  } finally {
+    kbTaskActing.value = 0
+  }
+}
+
+function claimKbTask(t) {
+  runTaskAction(t, () => kbTaskApi.claim(t.id), `已领取「${t.title}」`)
+}
+
+function completeKbTask(t) {
+  const isEdit = t.status === 'done'
+  const note = window.prompt(
+    isEdit ? '修改完成备注（补了哪个文档 / 改了哪条数据）：' : '完成备注（补了哪个文档 / 改了哪条数据），可留空：',
+    t.note || ''
+  )
+  if (note === null) return
+  runTaskAction(
+    t,
+    () => kbTaskApi.complete(t.id, note.trim()),
+    isEdit ? '备注已更新' : `已完成「${t.title}」`
+  )
+}
+
+function reopenKbTask(t) {
+  runTaskAction(t, () => kbTaskApi.reopen(t.id), `已重新打开「${t.title}」`)
+}
+
+function dropKbTask(t) {
+  if (!window.confirm(`忽略任务「${t.title}」？之后仍可重新打开。`)) return
+  runTaskAction(t, () => kbTaskApi.drop(t.id), `已忽略「${t.title}」`)
+}
+
+function removeKbTask(t) {
+  if (!window.confirm(`删除任务「${t.title}」？删除后不可恢复。`)) return
+  runTaskAction(t, () => kbTaskApi.remove(t.id), '任务已删除')
+}
+
 onMounted(() => {
   refresh()
   loadUsers()
@@ -1147,7 +1386,7 @@ onMounted(() => {
   gap: 16px;
   padding: 16px 28px;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--topbar-bg);
   backdrop-filter: blur(10px);
 }
 
@@ -1189,7 +1428,11 @@ onMounted(() => {
   margin-left: auto;
   padding: 3px;
   border-radius: 11px;
-  background: #eef4f2;
+  background: var(--bg-paper);
+}
+
+.top-theme {
+  margin-left: 2px;
 }
 
 .tabs button {
@@ -1197,13 +1440,13 @@ onMounted(() => {
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #6b7f79;
+  color: var(--muted);
   transition: all 0.15s ease;
 }
 
 .tabs button.active {
   color: var(--teal-800);
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 3px rgba(20, 60, 50, 0.12);
 }
 
@@ -1222,7 +1465,7 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 14px;
-  background: #fbfdfc;
+  background: var(--field-bg);
   transition: border-color 0.15s ease;
 }
 
@@ -1236,7 +1479,7 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   font-size: 13.5px;
-  color: #4d615b;
+  color: var(--ink-soft);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1333,9 +1576,9 @@ onMounted(() => {
   border-radius: 11px;
   font-size: 14px;
   font-weight: 600;
-  color: #fff;
-  background: linear-gradient(120deg, var(--teal-700), var(--teal-600));
-  box-shadow: 0 8px 18px rgba(14, 124, 107, 0.22);
+  color: var(--solid-fg);
+  background: var(--solid);
+  box-shadow: 0 8px 18px rgba(14, 124, 107, 0.16);
   transition: transform 0.16s ease, opacity 0.16s ease;
 }
 
@@ -1352,15 +1595,15 @@ onMounted(() => {
   display: inline-block;
   width: 15px;
   height: 15px;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  border-top-color: #fff;
+  border: 2px solid var(--spinner-track);
+  border-top-color: var(--solid-fg);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
 
 .mini-spinner.dark {
-  border-color: rgba(14, 124, 107, 0.25);
-  border-top-color: var(--teal-700);
+  border-color: var(--line-strong);
+  border-top-color: var(--water);
 }
 
 .picked {
@@ -1379,7 +1622,7 @@ onMounted(() => {
 
 .list-head .hint {
   font-size: 12px;
-  color: #9aaba5;
+  color: var(--faint);
 }
 
 .batch-btn {
@@ -1394,7 +1637,7 @@ onMounted(() => {
 }
 
 .batch-btn:hover:not(:disabled) {
-  background: #d9f0e9;
+  background: var(--bg-hover);
 }
 
 .batch-btn:disabled {
@@ -1415,7 +1658,7 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 13.5px;
-  background: #fbfdfc;
+  background: var(--field-bg);
   transition: border-color 0.15s ease;
 }
 
@@ -1430,8 +1673,8 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 13.5px;
-  color: #4d615b;
-  background: #fbfdfc;
+  color: var(--ink-soft);
+  background: var(--field-bg);
   cursor: pointer;
 }
 
@@ -1470,7 +1713,7 @@ onMounted(() => {
   gap: 2px;
   font-size: 13.5px;
   font-weight: 600;
-  color: #3b4f49;
+  color: var(--ink-soft);
 }
 
 .setting-key {
@@ -1486,7 +1729,7 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: 9px;
   font-size: 13.5px;
-  background: #fbfdfc;
+  background: var(--field-bg);
   transition: border-color 0.15s ease;
 }
 
@@ -1510,7 +1753,7 @@ onMounted(() => {
   font-family: inherit;
   font-size: 13px;
   line-height: 1.7;
-  background: #fbfdfc;
+  background: var(--field-bg);
   resize: vertical;
   transition: border-color 0.15s ease;
 }
@@ -1527,7 +1770,7 @@ onMounted(() => {
   padding: 16px 18px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fbfdfc;
+  background: var(--field-bg);
 }
 
 .stat-value {
@@ -1540,7 +1783,7 @@ onMounted(() => {
 .stat-label {
   font-size: 13px;
   font-weight: 600;
-  color: #3b4f49;
+  color: var(--ink-soft);
 }
 
 .stat-sub {
@@ -1549,7 +1792,7 @@ onMounted(() => {
 }
 
 .stat-sub.warn {
-  color: #b3772f;
+  color: var(--warn);
 }
 
 .chart-head {
@@ -1590,7 +1833,7 @@ onMounted(() => {
 }
 
 .dot.ses {
-  background: #9fd8c9;
+  background: var(--chart-2);
 }
 
 .chart {
@@ -1632,7 +1875,7 @@ onMounted(() => {
 }
 
 .bar.ses {
-  background: #9fd8c9;
+  background: var(--chart-2);
 }
 
 .bar-date {
@@ -1652,7 +1895,7 @@ onMounted(() => {
   display: flex;
   gap: 2px;
   padding: 2px;
-  background: #f2f6f4;
+  background: var(--bg-paper);
   border-radius: 9px;
 }
 
@@ -1668,7 +1911,7 @@ onMounted(() => {
 
 .range-tabs button.active {
   color: var(--teal-700);
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(20, 33, 30, 0.06);
 }
 
@@ -1694,7 +1937,7 @@ onMounted(() => {
 .intent-bar {
   flex: 1;
   height: 8px;
-  background: #f2f6f4;
+  background: var(--bg-hover);
   border-radius: 999px;
   overflow: hidden;
 }
@@ -1716,7 +1959,7 @@ onMounted(() => {
 .intent-gap {
   width: 48px;
   font-size: 11px;
-  color: #b2536a;
+  color: var(--danger);
 }
 
 .an-grid {
@@ -1783,7 +2026,7 @@ onMounted(() => {
 .an-table td {
   padding: 8px 6px;
   vertical-align: top;
-  border-bottom: 1px dashed #eef3f1;
+  border-bottom: 1px dashed var(--line);
 }
 
 .an-table tr:last-child td {
@@ -1798,7 +2041,7 @@ onMounted(() => {
 }
 
 .an-table .num.warn {
-  color: #b2536a;
+  color: var(--danger);
   font-weight: 600;
 }
 
@@ -1836,7 +2079,7 @@ onMounted(() => {
 }
 
 .stat-value.warn {
-  color: #b2536a;
+  color: var(--danger);
 }
 
 .empty {
@@ -1864,7 +2107,7 @@ onMounted(() => {
 }
 
 .doc-item:hover {
-  background: #f4f9f7;
+  background: var(--bg-hover);
 }
 
 .doc-icon {
@@ -1877,12 +2120,13 @@ onMounted(() => {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.5px;
-  color: #fff;
-  background: linear-gradient(135deg, var(--teal-700), var(--teal-600));
+  color: var(--solid-fg);
+  background: var(--solid);
 }
 
 .doc-icon.pdf {
-  background: var(--line-strong);
+  color: var(--ink-soft);
+  background: var(--bg-hover);
 }
 
 .doc-meta {
@@ -1911,8 +2155,8 @@ onMounted(() => {
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 11.5px;
-  color: #b3772f;
-  background: #fbf1e3;
+  color: var(--warn);
+  background: var(--warn-soft);
 }
 
 .badge.ok {
@@ -1927,7 +2171,7 @@ onMounted(() => {
   height: 32px;
   flex-shrink: 0;
   border-radius: 8px;
-  color: #9aaba5;
+  color: var(--faint);
   transition: all 0.15s ease;
 }
 
@@ -1947,13 +2191,13 @@ onMounted(() => {
   height: 32px;
   flex-shrink: 0;
   border-radius: 8px;
-  color: #9aaba5;
+  color: var(--faint);
   transition: all 0.15s ease;
 }
 
 .del:hover {
-  color: #e85a7a;
-  background: #fde7ee;
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .modal-mask {
@@ -1964,7 +2208,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(18, 32, 28, 0.42);
+  background: var(--scrim);
   backdrop-filter: blur(2px);
 }
 
@@ -2006,7 +2250,7 @@ onMounted(() => {
   height: 32px;
   flex-shrink: 0;
   border-radius: 8px;
-  color: #9aaba5;
+  color: var(--faint);
   transition: all 0.15s ease;
 }
 
@@ -2041,7 +2285,7 @@ onMounted(() => {
 }
 
 .session-list li:hover {
-  background: #f4f9f7;
+  background: var(--bg-hover);
 }
 
 .session-title {
@@ -2077,14 +2321,14 @@ onMounted(() => {
 
 .msg.user {
   margin-left: auto;
-  color: #fff;
-  background: linear-gradient(120deg, var(--teal-700), var(--teal-600));
+  color: var(--solid-fg);
+  background: var(--solid);
   border-bottom-right-radius: 4px;
 }
 
 .msg.assistant {
-  color: #22332e;
-  background: #f3f8f6;
+  color: var(--ink);
+  background: var(--bg-paper);
   border-bottom-left-radius: 4px;
 }
 
@@ -2099,6 +2343,237 @@ onMounted(() => {
   word-break: break-word;
 }
 
+/* 资料任务 */
+.task-summary {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.task-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--field-bg);
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.task-stat:hover {
+  border-color: var(--teal-600);
+}
+
+.task-stat.active {
+  border-color: var(--water);
+  background: var(--teal-100);
+}
+
+.task-stat-num {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.task-stat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.task-item {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--teal-600);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.task-item.high {
+  border-left-color: var(--warn);
+}
+
+.task-item.done,
+.task-item.dropped {
+  border-left-color: var(--line-strong);
+  background: var(--bg-paper);
+}
+
+.task-item.done .task-title,
+.task-item.dropped .task-title {
+  color: var(--muted);
+}
+
+.task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.task-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.task-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.task-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--teal-700);
+}
+
+.task-badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.task-badge.prio.normal {
+  color: var(--muted);
+  background: var(--bg-paper);
+}
+
+.task-badge.prio.high {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.task-badge.src.gap {
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+.task-badge.src.feedback {
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+}
+
+.task-badge.src.mixed {
+  color: var(--violet);
+  background: var(--violet-soft);
+}
+
+.task-badge.status.open {
+  color: var(--teal-700);
+  background: var(--teal-100);
+}
+
+.task-badge.status.claimed {
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+.task-badge.status.done {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.task-badge.status.dropped {
+  color: var(--muted);
+  background: var(--bg-paper);
+}
+
+.task-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.task-suggest {
+  margin-top: 2px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+  background: var(--bg-paper);
+  word-break: break-word;
+}
+
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.task-meta.dim {
+  color: var(--faint);
+}
+
+.task-actions {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 74px;
+}
+
+.task-btn {
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--bg-paper);
+  transition: all 0.15s ease;
+}
+
+.task-btn:hover:not(:disabled) {
+  color: var(--teal-700);
+  background: var(--teal-100);
+}
+
+.task-btn.primary {
+  color: var(--solid-fg);
+  background: var(--solid);
+}
+
+.task-btn.primary:hover:not(:disabled) {
+  color: var(--solid-fg);
+  background: var(--solid-hover);
+}
+
+.task-btn.danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.task-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .toast {
   position: fixed;
   left: 50%;
@@ -2107,8 +2582,8 @@ onMounted(() => {
   transform: translateX(-50%);
   padding: 10px 18px;
   font-size: 13px;
-  color: #fff;
-  background: rgba(20, 33, 30, 0.92);
+  color: var(--toast-fg);
+  background: var(--toast-bg);
   border-radius: 10px;
   box-shadow: var(--shadow-md);
   backdrop-filter: blur(6px);
@@ -2158,6 +2633,20 @@ onMounted(() => {
   .setting-input {
     width: 100%;
     max-width: none;
+  }
+
+  .task-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .task-item {
+    flex-direction: column;
+  }
+
+  .task-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: auto;
   }
 }
 </style>

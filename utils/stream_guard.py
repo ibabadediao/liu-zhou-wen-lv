@@ -9,6 +9,7 @@
     - 长时间无事件产出心跳标记, 上层据此写 SSE 注释保活, 同时让前端知道连接还活着
     - 超过总时限抛出 TimeoutError, 上层走统一的"中断 + 前端可重试"收尾
 """
+import contextvars
 import queue
 import threading
 import time
@@ -39,7 +40,9 @@ def iter_with_watchdog(factory, *, timeout: float = DEFAULT_TURN_TIMEOUT_SECONDS
             events.put(("error", e))
 
     # daemon 线程: 即使超时被上层放弃, 也不会阻止进程退出
-    threading.Thread(target=worker, daemon=True, name="chat-stream-worker").start()
+    # 复制调用方 Context 后再运行: 新线程默认空上下文, 不复制会让 current_user_id 等 ContextVar 丢失
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(worker,), daemon=True, name="chat-stream-worker").start()
 
     deadline = time.monotonic() + timeout
     while True:

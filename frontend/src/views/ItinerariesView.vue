@@ -25,6 +25,7 @@
           aria-label="搜索行程"
         />
       </div>
+      <ThemeToggle class="top-theme" />
     </header>
 
     <main class="content">
@@ -96,6 +97,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { itineraryApi } from '../api'
+import ThemeToggle from '../components/ThemeToggle.vue'
 
 const router = useRouter()
 
@@ -487,12 +489,12 @@ onMounted(load)
 }
 
 .btn.primary {
-  background: var(--ink);
-  color: #fff;
+  background: var(--solid);
+  color: var(--solid-fg);
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: #2e3b40;
+  background: var(--solid-hover);
 }
 
 .btn.ghost {
@@ -509,7 +511,7 @@ onMounted(load)
 
 .btn.danger-text:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: #e3bcb6;
+  border-color: var(--line-strong);
   color: var(--danger);
 }
 
@@ -520,8 +522,8 @@ onMounted(load)
   transform: translateX(-50%);
   padding: 9px 16px;
   border-radius: var(--r-2);
-  background: var(--ink);
-  color: #fff;
+  background: var(--toast-bg);
+  color: var(--toast-fg);
   font-size: 13px;
   box-shadow: var(--shadow-lg);
   z-index: 20;
@@ -548,8 +550,12 @@ onMounted(load)
     order: 1;
   }
 
-  .search-wrap {
+  .top-theme {
     order: 2;
+  }
+
+  .search-wrap {
+    order: 3;
     width: 100%;
   }
 

@@ -9,12 +9,14 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
 from rag.rag_service import RagSummarizeService
+from utils import attractions, preferences, season
 from utils.amap_client import amap_configured, amap_request
 from utils.clarify import ClarifyRequested, normalize_clarify
 from utils.config_handler import agent_config
 from utils.file_reader import list_project_documents, read_project_document
 from utils.itinerary_geo import resolve_place
 from utils.logger_handler import logger
+from utils.user_context import current_user_id
 
 rag = RagSummarizeService()
 
@@ -85,6 +87,53 @@ def get_current_date() -> str:
     now = datetime.now()
     weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
     return f"{now.strftime('%Y-%m-%d')} {weekdays[now.weekday()]}"
+
+
+@tool(description="查询柳州景点/场馆的结构化客观信息：门票价格、开放时间、闭馆日、预约方式与电话。"
+                 "适用于用户问某景点「门票多少」「开放时间」「周一闭馆吗」「要预约吗」「电话」等事实问题。"
+                 "入参 name 为景点名（如「龙潭公园」「工业博物馆」「程阳八寨」）。"
+                 "返回带「数据截至」日期的权威口径；未收录时会给出相近条目并提示改用 rag_summarize 或 search_places。")
+def lookup_attraction(name: str) -> str:
+    try:
+        return attractions.lookup_text(name)
+    except Exception as e:
+        logger.warning(f"[lookup_attraction]查询失败: {e}")
+        return f"查询「{name}」的结构化信息失败，请改用 rag_summarize 检索知识库。"
+
+
+@tool(description="查询柳州当季（今天）正在进行的、以及未来 30 天即将开始的花季、节庆、时令美食与户外活动，"
+                 "并附当前季节的出行提示。无入参。适用于「现在去柳州玩什么」「这个季节有什么节庆/花看」"
+                 "「最近有什么活动」等问题；规划行程时也应用它确认日期是否正好赶上节庆或花期。")
+def get_season_guide() -> str:
+    try:
+        return season.render_text(season.get_season())
+    except Exception as e:
+        logger.warning(f"[get_season_guide]读取季节日历失败: {e}")
+        return "季节日历暂时不可用，可按知识库里的节庆资料回答，并提醒用户以当年官方公告为准。"
+
+
+@tool(description="保存用户的长期偏好，跨会话生效。只在用户明确表达「长期有效」的偏好时调用，"
+                 "例如「我不吃辣」「我们带 5 岁孩子」「预算总共 3000」「我喜欢慢节奏」「我从广州出发」；"
+                 "一次性需求（如「这顿想吃清淡点」）不要保存。"
+                 "key 只能是：companions（同行人）、budget（预算）、diet（口味与忌口）、interests（兴趣偏好）、"
+                 "pace（行程节奏）、departure（出发地）、notes（其他备注）；value 为简短中文描述。")
+def remember_preference(key: str, value: str) -> str:
+    uid = current_user_id.get()
+    if not uid:
+        return "当前无法识别用户身份，偏好未保存。"
+    text = str(value or "").strip()
+    if not text:
+        return "偏好内容为空，未保存。"
+    try:
+        preferences.set_preferences(uid, {str(key or "").strip(): text})
+    except ValueError as e:
+        allowed = "、".join(f"{k}（{v[0]}）" for k, v in preferences.PREF_FIELDS.items())
+        return f"未保存：{e}。可用的 key 为：{allowed}。"
+    except Exception as e:
+        logger.warning(f"[remember_preference]保存失败: {e}")
+        return "偏好保存失败，请稍后再试。"
+    label = preferences.PREF_FIELDS[str(key).strip()][0]
+    return f"已记住长期偏好：{label}＝{text}。以后对话会默认按此安排（用户可随时在「我的偏好」中修改或清空）。"
 
 
 @tool(description="获取用户所在城市名称,以纯字符串格式返回")

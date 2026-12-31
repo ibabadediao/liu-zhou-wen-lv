@@ -339,3 +339,55 @@ RAG 检索（`rag/hybrid_retriever.py`，2026-12 新增）：
 - 已挂到 tour / food / itinerary 三个子智能体；三份提示词补充工具说明，itinerary 提示词新增「酒店锚点」写法：先 `search_nearby(品类, 酒店全名)` 取真实店名再写入 title。单测 `tests/test_search_nearby.py`（7 条）。
 
 回归：`pytest tests/test_itinerary_check.py tests/test_itinerary_route.py tests/test_search_nearby.py -v`；改卡片/地图后 `npm run build` 并实测打卡/地图折线。当前全量 215 passed, 1 skipped。
+
+## 十六、第二批体验增强：客观信息表 / 季节推荐 / 反馈转任务 / 偏好记忆 / 预算单（2026-12-31）
+
+**1. 结构化客观信息表**
+- 数据：`data/attractions.json`（44 条，顶层 `updated_at/source_note/items`）；每条 `id,name,aliases,category,district,ticket{type,text,min,max},open_hours,closed_days,booking,phone,address,source,note`。`closed_days` 用 0=周一…6=周日，空数组=全年无固定闭馆。
+- 逻辑：`utils/attractions.py`（mtime 缓存后整表重载，无需重启）。`find_attraction` 依次精确名/别名 → 去场所后缀 → 最长包含匹配；`ticket_price(name)` 返回 `(min,max)`，`type=unknown` 返回 None；`close_text` 生成「每周末…闭馆」或「全年开放（无固定闭馆日）」；所有输出带「数据截至 YYYY-MM-DD · 来源：xxx；以官方当日公告为准」。
+- 接口：`GET /attractions?q=`（需登录，返回 `{meta:{updatedAt,sourceNote,count}, total, items}`）。
+- 工具：`lookup_attraction(name)`（未收录时给相近条目并提示改用 `rag_summarize`/`search_places`）。已挂到 tour、itinerary；口头口径：门票/开放/闭馆/预约以它为准，实时营业/评分/人均以 `search_places` 为准。
+- 更新方式：改 `data/attractions.json` 后重启或等 mtime 变化自动生效；`python -m utils.attractions` 可自检并打印覆盖率（缺电话/缺开放时间/票价待确认/按周闭馆）。
+
+**2. 季节推荐**
+- 数据：`config/season_calendar.yml`（13 条：洋紫荆花季、春节民俗、三月三、春茶、柳江水上狂欢节、多耶节、奇石节、融水芦笙斗马节、融安金桔、凤凰河温泉、克里湾水乐园、百朋荷花、丹洲沙田柚）；`MM-DD` 每年重复（可跨年，如 11-01~02-20 在 1 月仍判定进行中），`YYYY-MM-DD` 仅当年有效；`approximate: true` 输出「大致时段，以当年公告为准」。
+- 逻辑：`utils/season.py`（mtime 缓存）。`get_season(on, days=30)` 返回 `{date,weekday,season,seasonTip,days,active[{...,daysLeft}],upcoming[{...,startsIn}],updatedAt}`；`render_text` 给工具输出。节日具体日期需按当年官方公告，不硬编。
+- 接口：`GET /season?date=YYYY-MM-DD&days=30`（需登录；date 缺省今天，格式错 400）。
+- 工具：`get_season_guide()`，已挂 tour / food / itinerary。
+- 前端：`ChatView.vue` 欢迎区下方「当季看点」条（`seasonApi.get()` 取 active+upcoming 前 4 条，无数据时整条隐藏），点击发送「XX是什么？最近去柳州合适吗？」。
+
+**3. 反馈转内容补充任务**
+- 存储：`kb_tasks` 表（`task_key` 唯一 = 归一化代表提问前 32 字）。字段含 source(gap/feedback/mixed)、status(open/claimed/done/dropped)、priority(high/normal)、count、examples、reasons、suggested_source、assignee、note、last_seen。
+- 逻辑：`utils/kb_tasks.py`。`generate_tasks(days)` 合并 `chat_history.get_query_analytics().gaps` 与 `get_feedback_analytics().candidates/negative_clusters`，幂等更新（计数取大、示例/原因合并、优先级只升不降、已完成/已忽略不改状态）；高优先级 = count≥3 或 strict≥2 或原因含「信息有误/信息过时/资料里没有答案」。状态流转：`claim`（done/dropped 不可领取，400）→ `complete(note)` / `reopen` / `drop` / `delete`。
+- 接口（全部仅管理员）：`GET /admin/kb-tasks?status=&q=`、`POST /admin/kb-tasks/generate?days=30`、`POST /admin/kb-tasks/{id}/claim`、`.../complete`、`.../reopen`、`.../drop`、`DELETE /admin/kb-tasks/{id}`。
+- 前端：`AdminView.vue` 新增「资料任务」页签：状态统计卡（全部/待处理/进行中/已完成/已忽略，点击即筛选）、关键词搜索、天数选择与「生成任务」、任务卡（来源/状态/优先级标签、次数、原提问、同类问法、点踩原因、建议、负责人/备注、时间）与操作按钮（领取/完成(备注)/改备注/重开/忽略/删除）。
+
+**4. 偏好记忆**
+- 存储：`user_preferences(user_id,pref_key,pref_value,updated_at)`；白名单 7 项 `companions/budget/diet/interests/pace/departure/notes`（`utils/preferences.py`），值清洗换行、截断 120 字，空串删除，未知键 400。
+- 接口：`GET /preferences`、`PUT /preferences {values:{...}}`（合并保存）、`DELETE /preferences`（清空）；`DELETE /admin/users/{id}` 同步清理该用户偏好。
+- 对话注入：`/chat` 开头 `preferences.format_for_prompt(user_id)` 生成「【用户长期偏好】…括号说明非本轮所说，冲突以本轮为准」文本，经 `execute_stream(..., user_context=...)` 作为首条 system 消息置前（不落库、不进历史）。
+- 用户上下文：`utils/user_context.py` 的 `current_user_id` ContextVar，在 `/chat` 生成器内 set、`finally` reset，供工具读取。
+- 工具：`remember_preference(key,value)`（无上下文返回无法识别身份；非法 key 返回可用列表），已挂 tour / food / itinerary。
+- 前端：「我的偏好」弹窗 `PreferencesPanel.vue`（ChatView 侧边栏按钮打开；只提交变更字段，可一键清空并二次确认）。
+
+**5. 预算单**
+- 逻辑：`utils/itinerary_budget.py::build_budget(itinerary, people=1, level='comfort')`，纯计算。构成：门票/体验（条目 `cost` 优先 → `attractions.ticket_price` 区间中值 → 无票价列 `pending`）；餐饮（每天 max(当日餐饮条目人均合计, 90 元/人/天)）；住宿（`days-1` 晚、`ceil(people/2)` 间；住宿条目自带价优先，否则档位价：经济 150 / 舒适 300 / 品质 550 元/间/晚）；市内交通（每天 max(25 元/人/天, 当日交通条目合计)）。返回 `{people,days,nights,rooms,level,categories[{key,label,items,subtotal}],total,perPerson,assumptions[],generatedAt}`，`total == sum(subtotal)`。人数 1–20、档位不在枚举时 400。
+- 接口：`GET /itineraries/{id}/budget?people=&level=`（仅本人）、`GET /share/itinerary/{token}/budget?...`（免登录）。
+- 前端：`ItineraryCard.vue` 贴士下方「预算估算」区块（人数 1–8、住宿三档切换、四类小计、`<details>` 明细与口径），分享页走 shareBudget；打印/导出 HTML 含预算段。
+
+**数据/代理注意**
+- 新增接口前缀 `/season`、`/attractions`、`/preferences` 必须保留在 `frontend/vite.config.js` 的 proxy 里，否则开发态 5173 会被 SPA fallback 成 index.html。
+- `tests/test_context_injection.py` 覆盖：偏好以 system 置前、无偏好不注入、`remember_preference` 无上下文/正常写入/非法 key、`lookup_attraction` 与 `get_season_guide` 口径。
+
+回归：`pytest tests/test_attractions.py tests/test_season.py tests/test_preferences.py tests/test_itinerary_budget.py tests/test_kb_tasks.py tests/test_context_injection.py -v`；`cd frontend && npm run build`。当前全量 **279 passed, 1 skipped**。
+
+**已修缺陷（remember_preference 读不到用户身份）**
+- 现象：对话里说「记住我不吃香菜」，工具返回「当前无法识别用户身份，偏好未保存」。
+- 根因：`/chat` 的流式生成器由 `utils/stream_guard.iter_with_watchdog` 放到新线程消费，`threading.Thread` 默认不继承调用方的 `ContextVar`；`main.py` 在 HTTP 线程里 `current_user_id.set(...)` 后，工具在 worker 线程 `get()` 得到 None。
+- 修复：① `execute_stream(..., user_id=None)` 在生成器内部自己 set/reset `current_user_id`（与工具执行同线程），`main.py` 改为传 `user_id=user["id"]` 并删掉外层 set/reset；② `iter_with_watchdog` 启动线程前 `contextvars.copy_context()` 并用 `ctx.run(worker)`，保证其他 ContextVar 也能跨线程继承。
+- 回归：`tests/test_context_injection.py` 新增 4 条（看门狗线程继承上下文、execute_stream 内工具写入偏好、看门狗+execute_stream 完整链路写入偏好、无 user_id 时不泄漏）；全量 279 passed, 1 skipped；8000 已重启。
+
+**消息复制/选中增强（ChatView.vue）**
+- 现象反馈：用户发出的消息不能选中复制。无头 Chromium（桌面/移动视口、5173 与 8000、刷新后）实测均可拖选且 computed `user-select: auto`，判断为个别浏览器/内嵌 webview 环境或缺少复制入口。
+- 改动：① 聊天气泡显式声明 `user-select: text`（含 `.plain` / `.md` / `.process-body`）；② 每条用户消息下方新增「复制」按钮（点击后 1.6s 显示「已复制」），助手消息操作行也加「复制」；③ `copyText` 优先 Clipboard API，非安全上下文退回 textarea + execCommand，仍失败弹窗给全文。
+- 验证：`npm run build` 重出 dist；Playwright 实测点击后按钮变「已复制」且剪贴板内容为原消息，拖选仍正常；临时账号已清理，全量测试不受影响（前端改动无单测）。

@@ -17,8 +17,10 @@ from utils.prompt_loader import (load_tour_prompt, load_food_prompt,
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location,
                                       get_current_date, list_documents, view_document,
                                       search_places, search_nearby, web_search, emit_itinerary, ITINERARY_MARK,
+                                      lookup_attraction, get_season_guide, remember_preference,
                                       ask_user, ASK_USER_MARK)
 from agent.tools.middleware import monitor_tool, log_before_model
+from utils.user_context import current_user_id
 
 # 携带的上下文记忆条数: 只取最近N条历史消息, 防止上下文过长
 MAX_HISTORY_MESSAGES = 10
@@ -126,7 +128,8 @@ _DOC_TOOLS = [list_documents, view_document]   # 所有子 Agent 共享的文档
 tour_agent = create_agent(
     model=chat_model,
     system_prompt=load_tour_prompt(),
-    tools=[rag_summarize, get_weather, get_user_location, search_places, search_nearby,
+    tools=[rag_summarize, lookup_attraction, get_season_guide, remember_preference,
+           get_weather, get_user_location, search_places, search_nearby,
            web_search, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
@@ -134,15 +137,16 @@ tour_agent = create_agent(
 food_agent = create_agent(
     model=chat_model,
     system_prompt=load_food_prompt(),
-    tools=[rag_summarize, get_user_location, search_places, search_nearby, web_search,
-           ask_user] + _DOC_TOOLS,
+    tools=[rag_summarize, get_season_guide, remember_preference, get_user_location,
+           search_places, search_nearby, web_search, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
 
 itinerary_agent = create_agent(
     model=chat_model,
     system_prompt=load_itinerary_prompt(),
-    tools=[rag_summarize, get_current_date, get_weather, get_user_location,
+    tools=[rag_summarize, lookup_attraction, get_season_guide, remember_preference,
+           get_current_date, get_weather, get_user_location,
            search_places, search_nearby, emit_itinerary, ask_user] + _DOC_TOOLS,
     middleware=[monitor_tool, log_before_model],
 )
@@ -272,13 +276,17 @@ class MultiAgentService:
             return ""
 
     def execute_stream(self, query: str, history: list[dict] | None = None,
-                       file_context: str | None = None, forced_intent: str | None = None):
+                       file_context: str | None = None, forced_intent: str | None = None,
+                       user_context: str | None = None, user_id: int | None = None):
         """
         执行多智能体, 支持携带历史对话实现上下文记忆
         :param query: 当前用户输入
         :param history: 当前会话的历史消息列表, 格式 [{"role": "user"/"assistant", "content": xxx}, ...]
         :param file_context: 用户上传文件解析后的文本内容, 会作为额外上下文拼进 user message
         :param forced_intent: 用户在回答上一轮追问时锁定的意图(如 itinerary), 传入则跳过路由分类
+        :param user_context: 用户长期偏好等跨会话上下文(来自「我的偏好」), 作为 system 消息置于最前
+        :param user_id: 当前登录用户 id; 在生成器内写入 current_user_id, 供 remember_preference 等工具读取
+                        (不能只在 HTTP 层 set: 流式生成器由看门狗后台线程消费, 新线程不继承外层 ContextVar)
         :return: (kind, text) 二元组流
                  kind="answer"   最终回答正文(逐 token)
                  kind="thinking" 思考过程(模型前置规划 / 工具返回)
@@ -287,6 +295,19 @@ class MultiAgentService:
                  kind="clarify"  向用户追问的结构化 JSON(本轮到此暂停, 等待用户回答)
                  kind="trace"    内部埋点帧(意图/工具名/是否检索无命中), 只给上层统计, 不下发前端
         """
+        token = current_user_id.set(user_id) if user_id is not None else None
+        try:
+            yield from self._execute_stream(
+                query, history=history, file_context=file_context,
+                forced_intent=forced_intent, user_context=user_context,
+            )
+        finally:
+            if token is not None:
+                current_user_id.reset(token)
+
+    def _execute_stream(self, query: str, history: list[dict] | None = None,
+                        file_context: str | None = None, forced_intent: str | None = None,
+                        user_context: str | None = None):
         # 把文件上下文拼进当前 user message, 让模型在回答时能看到
         if file_context:
             query = (
@@ -299,6 +320,9 @@ class MultiAgentService:
         messages = (history or []) + [
             {"role": "user", "content": query}
         ]
+        # 长期偏好放在最前, 在历史摘要之前; 内容里已注明「不是本轮刚说的」, 避免模型误当成本轮输入
+        if user_context:
+            messages = [{"role": "system", "content": user_context}] + messages
         # 诊断日志: 首条为system说明摘要已随行, 若为user说明压缩未触发或被截断
         logger.info(f"[multi_agent]发送模型{len(messages)}条消息, 首条: [{messages[0]['role']}]")
 

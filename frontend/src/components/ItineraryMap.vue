@@ -464,7 +464,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   font-size: 12px;
   color: var(--ink-soft);
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 4px 11px;
@@ -477,8 +477,8 @@ onBeforeUnmount(() => {
 
 .lz-chip.on {
   color: var(--water-deep);
-  background: #e3f1f1;
-  border-color: #b9d1d2;
+  background: var(--water-soft);
+  border-color: var(--line-strong);
   font-weight: 600;
 }
 
@@ -503,7 +503,7 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 340px;
-  background: #eef4f3;
+  background: var(--map-bg);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   overflow: hidden;
@@ -558,7 +558,7 @@ onBeforeUnmount(() => {
   z-index: 8;
   width: min(280px, calc(100% - 24px));
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 10px;
   box-shadow: var(--shadow-md);
@@ -669,7 +669,7 @@ onBeforeUnmount(() => {
 }
 
 .lz-map-list li {
-  border-bottom: 1px dashed #eef3f1;
+  border-bottom: 1px dashed var(--line);
   border-radius: 8px;
 }
 
@@ -678,7 +678,7 @@ onBeforeUnmount(() => {
 }
 
 .lz-map-list li.is-active {
-  background: #eef7f6;
+  background: var(--bg-paper);
 }
 
 .lz-stop {

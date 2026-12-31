@@ -10,6 +10,21 @@
          既省掉 3–5MB 的中文字体下载，也避免离线部署掉字。 -->
 
     <title>柳州文旅智能体</title>
+
+    <!-- 主题脚本放在首屏渲染前：先定 light/dark 再画，夜间模式不会闪一下白。
+         与 src/store/theme.js 同一套键名与规则 -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('lz-theme')
+          if (t !== 'light' && t !== 'dark') {
+            t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          }
+          document.documentElement.dataset.theme = t
+          document.documentElement.style.colorScheme = t
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

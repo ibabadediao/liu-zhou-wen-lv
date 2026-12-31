@@ -123,6 +123,43 @@ export const itineraryApi = {
   // 行程地图: 把条目解析为坐标(GCJ-02), 返回每天点位与路线
   getMap: (id) => request(`/itineraries/${id}/map`),
   shareMap: (token) => request(`/share/itinerary/${encodeURIComponent(token)}/map`),
+  // 预算单(按人数与住宿档位: economy/comfort/quality), 纯计算
+  budget: (id, people = 1, level = 'comfort') =>
+    request(`/itineraries/${id}/budget?people=${people}&level=${level}`),
+  shareBudget: (token, people = 1, level = 'comfort') =>
+    request(`/share/itinerary/${encodeURIComponent(token)}/budget?people=${people}&level=${level}`),
+}
+
+export const seasonApi = {
+  // 当季推荐: 进行中与未来 N 天即将开始的花季/节庆/时令物产
+  get: (days = 30) => request(`/season?days=${days}`),
+}
+
+export const preferenceApi = {
+  // 我的偏好: 跨会话生效的长期偏好
+  get: () => request('/preferences'),
+  // 合并保存: values 里值为空串表示删除该项
+  save: (values) => request('/preferences', { method: 'PUT', body: { values } }),
+  clear: () => request('/preferences', { method: 'DELETE' }),
+}
+
+export const kbTaskApi = {
+  // 后台: 资料补充任务(来自资料缺口与点踩聚类)
+  list: ({ status = '', q = '' } = {}) => {
+    const qs = new URLSearchParams()
+    if (status) qs.set('status', status)
+    if (q) qs.set('q', q)
+    const s = qs.toString()
+    return request(`/admin/kb-tasks${s ? '?' + s : ''}`)
+  },
+  generate: (days = 30) => request(`/admin/kb-tasks/generate?days=${days}`, { method: 'POST' }),
+  claim: (id, assignee = '') =>
+    request(`/admin/kb-tasks/${id}/claim`, { method: 'POST', body: { assignee } }),
+  complete: (id, note = '') =>
+    request(`/admin/kb-tasks/${id}/complete`, { method: 'POST', body: { note } }),
+  reopen: (id) => request(`/admin/kb-tasks/${id}/reopen`, { method: 'POST' }),
+  drop: (id) => request(`/admin/kb-tasks/${id}/drop`, { method: 'POST' }),
+  remove: (id) => request(`/admin/kb-tasks/${id}`, { method: 'DELETE' }),
 }
 
 export const mapApi = {

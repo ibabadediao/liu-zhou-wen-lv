@@ -192,6 +192,52 @@
         </li>
       </ul>
     </div>
+    <!-- 预算估算(按人数与住宿档位, 纯计算): 默认 2 人舒适档, 可现场切换 -->
+    <div v-if="!editing && budget" class="it-budget">
+      <div class="it-budget-head">
+        <span class="it-budget-title">预算估算</span>
+        <span class="it-budget-total">约 <strong>¥{{ budget.total }}</strong> · 人均 ¥{{ budget.perPerson }}</span>
+      </div>
+      <div class="it-budget-opts">
+        <label>
+          人数
+          <select v-model.number="budgetPeople" @change="loadBudget">
+            <option v-for="n in 8" :key="n" :value="n">{{ n }} 人</option>
+          </select>
+        </label>
+        <label>
+          住宿
+          <select v-model="budgetLevel" @change="loadBudget">
+            <option value="economy">经济</option>
+            <option value="comfort">舒适</option>
+            <option value="quality">品质</option>
+          </select>
+        </label>
+        <span class="it-budget-hint">{{ budget.days }} 天 · {{ budget.nights }} 晚 · {{ budget.rooms }} 间</span>
+      </div>
+      <ul class="it-budget-cats">
+        <li v-for="c in budget.categories" :key="c.key">
+          <span>{{ c.label }}</span>
+          <span class="it-budget-amt">{{ c.subtotal > 0 ? `¥${c.subtotal}` : '—' }}</span>
+        </li>
+      </ul>
+      <details class="it-budget-more">
+        <summary>明细与估算口径</summary>
+        <div v-for="c in budget.categories" :key="c.key" class="it-budget-sec">
+          <div class="it-budget-sec-head">{{ c.label }} · ¥{{ c.subtotal }}</div>
+          <ul>
+            <li v-for="(it, ii) in c.items" :key="ii">
+              <span class="it-budget-label">{{ it.label }}</span>
+              <span class="it-budget-row-amt">{{ it.pending ? '待确认' : `¥${it.amount}` }}</span>
+              <span class="it-budget-detail">{{ it.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <ul class="it-budget-assume">
+          <li v-for="(a, ai) in budget.assumptions" :key="ai">{{ a }}</li>
+        </ul>
+      </details>
+    </div>
     </template>
 
     <div class="it-actions">
@@ -367,6 +413,28 @@ const routeDays = ref({})
 const routeLoading = ref(false)
 let extrasSeq = 0
 
+// ===== 预算估算(纯计算接口): 人数与住宿档位可切换 =====
+const BUDGET_LEVELS = { economy: '经济', comfort: '舒适', quality: '品质' }
+const budget = ref(null)
+const budgetPeople = ref(2)
+const budgetLevel = ref('comfort')
+let budgetSeq = 0
+
+async function loadBudget() {
+  const token = props.itinerary?.shareToken
+  const id = props.itinerary?.id
+  if (props.shareMode ? !token : !id) return
+  const my = ++budgetSeq
+  try {
+    const data = props.shareMode
+      ? await itineraryApi.shareBudget(token, budgetPeople.value, budgetLevel.value)
+      : await itineraryApi.budget(id, budgetPeople.value, budgetLevel.value)
+    if (my === budgetSeq) budget.value = data
+  } catch {
+    if (my === budgetSeq) budget.value = null
+  }
+}
+
 function fmtDistance(m) {
   const n = Number(m) || 0
   return n >= 1000 ? `${(n / 1000).toFixed(1)} 公里` : `${Math.round(n)} 米`
@@ -437,6 +505,8 @@ async function loadExtras() {
     .catch(() => {})
   await Promise.all([checkP, routesP])
   if (my === extrasSeq) routeLoading.value = false
+  // 预算纯计算, 不阻塞提醒与路线展示
+  loadBudget()
 }
 
 // 首屏加载、保存后(updatedAt 变化)、切换行程卡片时刷新提醒与路段
@@ -725,6 +795,16 @@ function buildPrintableHtml() {
         .join('')}</ul></section>`
     : ''
 
+  // 打印版也带预算汇总(按当前选择的人数/档位), 便于导出 PDF 一起存档
+  const b = budget.value
+  const budgetHtml = b
+    ? `<section class="tips"><h3>预算估算（${budgetPeople.value} 人 · ${BUDGET_LEVELS[budgetLevel.value] || budgetLevel.value}档）</h3>
+        <p class="sub" style="margin:0 0 6px">约 ¥${b.total}，人均 ¥${b.perPerson}：${b.categories
+          .map((c) => `${escapeHtml(c.label)} ¥${c.subtotal}`)
+          .join(' / ')}</p>
+        <p class="sub" style="margin:0">含门票、餐饮、${b.nights} 晚住宿与市内交通估算，不含往返大交通；以官方实时价格为准。</p></section>`
+    : ''
+
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -756,6 +836,7 @@ function buildPrintableHtml() {
   <p class="sub">共 ${dayCount.value} 天 · ${itemCount.value} 项安排 · 由柳州文旅智能体生成</p>
   ${rows}
   ${tips}
+  ${budgetHtml}
 </body>
 </html>`
 }
@@ -811,7 +892,7 @@ async function copyShare() {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px 12px;
-  background: linear-gradient(135deg, #f2faf7, #ffffff);
+  background: linear-gradient(135deg, var(--bg-paper), var(--card));
   border-bottom: 1px solid var(--line);
 }
 
@@ -876,7 +957,7 @@ async function copyShare() {
   gap: 4px;
   font-size: 11px;
   color: var(--teal-700);
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 3px 10px;
@@ -885,13 +966,13 @@ async function copyShare() {
 
 .it-map-toggle[aria-pressed='true'] {
   color: var(--water-deep);
-  background: #e3f1f1;
-  border-color: #b9d1d2;
+  background: var(--water-soft);
+  border-color: var(--line-strong);
 }
 
 .it-mini:hover {
   background: var(--teal-100);
-  border-color: #cfe6df;
+  border-color: var(--line-strong);
 }
 
 .it-day {
@@ -913,8 +994,8 @@ async function copyShare() {
 .it-day-no {
   font-size: 12px;
   font-weight: 600;
-  color: #fff;
-  background: var(--teal-700);
+  color: var(--solid-fg);
+  background: var(--solid);
   border-radius: 6px;
   padding: 2px 8px;
 }
@@ -941,7 +1022,7 @@ async function copyShare() {
   align-items: flex-start;
   gap: 9px;
   padding: 7px 0;
-  border-bottom: 1px dashed #eef3f1;
+  border-bottom: 1px dashed var(--line);
 }
 
 .it-item.is-edit {
@@ -1032,15 +1113,15 @@ async function copyShare() {
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 5px 8px;
-  background: #fff;
+  background: var(--card);
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .it-card input:focus,
 .it-card textarea:focus {
-  border-color: var(--teal-500, #2fa88f);
-  box-shadow: 0 0 0 2px rgba(47, 168, 143, 0.12);
+  border-color: var(--water);
+  box-shadow: 0 0 0 2px var(--water-soft);
 }
 
 .e-title-main {
@@ -1061,9 +1142,9 @@ async function copyShare() {
 
 .e-day-del {
   font-size: 11px;
-  color: #b2536a;
-  background: #fff;
-  border: 1px solid #f2dbe1;
+  color: var(--danger);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
   border-radius: 7px;
   padding: 4px 9px;
 }
@@ -1106,7 +1187,7 @@ async function copyShare() {
   height: 26px;
   font-size: 12px;
   color: var(--muted);
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 6px;
   line-height: 1;
@@ -1123,9 +1204,9 @@ async function copyShare() {
 }
 
 .e-ops button.danger:hover {
-  color: #b2536a;
-  background: #fdeef1;
-  border-color: #f2dbe1;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--line-strong);
 }
 
 .e-toggle {
@@ -1148,7 +1229,7 @@ async function copyShare() {
   gap: 6px;
   margin-top: 6px;
   padding: 8px;
-  background: #f8fbfa;
+  background: var(--bg-paper);
   border-radius: 8px;
 }
 
@@ -1173,7 +1254,7 @@ async function copyShare() {
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--warn-soft);
-  border: 1px solid #ecdfbe;
+  border: 1px solid var(--line-strong);
 }
 
 .it-check-head {
@@ -1225,7 +1306,7 @@ async function copyShare() {
   border-radius: 5px;
   font-size: 10.5px;
   font-weight: 600;
-  color: #fff;
+  color: var(--solid-fg);
   background: var(--warn);
   margin-top: 2px;
 }
@@ -1291,8 +1372,8 @@ async function copyShare() {
   padding: 7px;
   font-size: 12px;
   color: var(--teal-700);
-  background: #f7faf9;
-  border: 1px dashed #cfe6df;
+  background: var(--bg-paper);
+  border: 1px dashed var(--line-strong);
   border-radius: 8px;
 }
 
@@ -1319,14 +1400,14 @@ async function copyShare() {
   width: 100%;
   resize: vertical;
   line-height: 1.7;
-  background: #fff;
+  background: var(--card);
 }
 
 .it-tips {
   margin: 10px 16px 0;
   padding: 12px 14px;
-  background: #f5f9f8;
-  border: 1px solid #e4efec;
+  background: var(--bg-paper);
+  border: 1px solid var(--line);
   border-radius: 10px;
 }
 
@@ -1388,14 +1469,14 @@ async function copyShare() {
   padding: 6px 13px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--card);
   color: var(--teal-700);
   transition: background 0.15s, border-color 0.15s;
 }
 
 .it-btn:hover:not(:disabled) {
   background: var(--teal-100);
-  border-color: #cfe6df;
+  border-color: var(--line-strong);
 }
 
 .it-btn:disabled {
@@ -1404,14 +1485,14 @@ async function copyShare() {
 }
 
 .it-btn-primary {
-  color: #fff;
-  background: var(--teal-700);
-  border-color: var(--teal-700);
+  color: var(--solid-fg);
+  background: var(--solid);
+  border-color: var(--solid);
 }
 
 .it-btn-primary:hover:not(:disabled) {
-  background: var(--teal-900);
-  border-color: var(--teal-900);
+  background: var(--solid-hover);
+  border-color: var(--solid-hover);
 }
 
 .it-hint {
@@ -1424,6 +1505,175 @@ async function copyShare() {
 }
 
 .it-hint-error {
-  color: #b2536a;
+  color: var(--danger);
+}
+
+/* ===== 预算估算 ===== */
+.it-budget {
+  margin: 12px 16px 4px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.it-budget-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.it-budget-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--teal-900);
+}
+
+.it-budget-total {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.it-budget-total strong {
+  font-size: 15px;
+  color: var(--teal-700);
+}
+
+.it-budget-opts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.it-budget-opts label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.it-budget-opts select {
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink, #14211e);
+  font-size: 11.5px;
+  padding: 2px 6px;
+}
+
+.it-budget-hint {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.it-budget-cats {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.it-budget-cats li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.it-budget-amt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--teal-900);
+}
+
+.it-budget-more {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.it-budget-more summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.it-budget-sec {
+  margin-top: 8px;
+}
+
+.it-budget-sec-head {
+  font-weight: 600;
+  color: var(--teal-900);
+  margin-bottom: 4px;
+}
+
+.it-budget-sec ul,
+.it-budget-assume {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.it-budget-sec li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.it-budget-label {
+  color: var(--ink, #14211e);
+  font-weight: 500;
+}
+
+.it-budget-row-amt {
+  color: var(--teal-700);
+  font-weight: 600;
+}
+
+.it-budget-detail {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.it-budget-assume {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.it-budget-assume li {
+  line-height: 1.65;
+}
+
+.it-budget-assume li::before {
+  content: '· ';
+}
+
+@media (max-width: 520px) {
+  .it-budget-cats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media print {
+  .it-budget-more {
+    display: none;
+  }
 }
 </style>

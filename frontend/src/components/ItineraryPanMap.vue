@@ -567,7 +567,7 @@ defineExpose({ focus, fitCurrent })
   width: 100%;
   height: 340px;
   overflow: hidden;
-  background: #eef4f3;
+  background: var(--map-bg);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   cursor: grab;
@@ -629,7 +629,7 @@ defineExpose({ focus, fitCurrent })
   gap: 8px;
   font-size: 12px;
   color: var(--muted);
-  background: rgba(238, 244, 243, 0.86);
+  background: var(--map-veil);
 }
 
 .lz-pan-veil.is-error {
@@ -665,7 +665,7 @@ defineExpose({ focus, fitCurrent })
   padding: 4px 11px;
   font-size: 11.5px;
   color: var(--ink-soft);
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
   box-shadow: 0 2px 8px rgba(24, 52, 58, 0.12);
@@ -696,8 +696,8 @@ defineExpose({ focus, fitCurrent })
   padding: 4px 12px;
   font-size: 11px;
   line-height: 1.5;
-  color: #fff;
-  background: rgba(24, 52, 58, 0.72);
+  color: var(--toast-fg);
+  background: var(--toast-bg);
   border-radius: 999px;
   white-space: nowrap;
   pointer-events: none;
@@ -720,7 +720,7 @@ defineExpose({ focus, fitCurrent })
   display: grid;
   place-items: center;
   color: var(--ink-soft);
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
   box-shadow: 0 2px 6px rgba(24, 52, 58, 0.14);
@@ -729,7 +729,7 @@ defineExpose({ focus, fitCurrent })
 }
 
 .lz-pan-btn:hover:not(:disabled) {
-  background: #fff;
+  background: var(--card-hi);
   color: var(--water-deep);
 }
 
@@ -746,8 +746,8 @@ defineExpose({ focus, fitCurrent })
   padding: 1px 6px;
   font-size: 10px;
   line-height: 1.5;
-  color: #566a6e;
-  background: rgba(255, 255, 255, 0.72);
+  color: var(--muted);
+  background: var(--card);
   border-radius: 4px;
   pointer-events: none;
 }

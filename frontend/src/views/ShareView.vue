@@ -10,6 +10,7 @@
         </svg>
       </div>
       <span class="share-brand">柳州文旅智能体</span>
+      <ThemeToggle class="share-theme" />
     </header>
 
     <main class="share-main">
@@ -36,6 +37,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { itineraryApi } from '../api'
 import ItineraryCard from '../components/ItineraryCard.vue'
+import ThemeToggle from '../components/ThemeToggle.vue'
 
 const route = useRoute()
 const itinerary = ref(null)
@@ -75,7 +77,11 @@ onMounted(async () => {
   gap: 9px;
   padding: 16px 24px;
   border-bottom: 1px solid var(--line);
-  background: #fff;
+  background: var(--card);
+}
+
+.share-theme {
+  margin-left: auto;
 }
 
 .share-logo {
@@ -84,8 +90,8 @@ onMounted(async () => {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, #0f8875, #0b6a5b);
-  color: #fff;
+  background: var(--solid);
+  color: var(--solid-fg);
 }
 
 .share-brand {

@@ -99,9 +99,12 @@ from utils.itinerary_schema import (
     clean_text,
     normalize_days,
 )
+from datetime import datetime
 from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
-from utils import settings_manager
+from utils import attractions, kb_tasks, preferences, settings_manager
+from utils import season as season_guide
+from utils.itinerary_budget import build_budget
 
 app = FastAPI(title="柳州文旅智能体", description="景点咨询 / 美食推荐 / 行程规划 多智能体服务")
 
@@ -520,6 +523,14 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
             reply_to=reply_to_id if forced_intent else None,
         )
 
+    # 用户长期偏好(跨会话): 作为 system 上下文置顶注入本轮对话;
+    # 读取失败不影响对话, 只是本轮不带偏好
+    prefs_text = ""
+    try:
+        prefs_text = preferences.format_for_prompt(user["id"])
+    except Exception as e:
+        logger.warning(f"[chat]读取用户偏好失败, 本轮不注入: {e}")
+
     def event_stream():
         started = time.perf_counter()
         # 本轮埋点: 意图由子图命名空间反推, 工具名与"检索无命中"由 trace 帧累积
@@ -530,19 +541,22 @@ def chat(req: ChatRequest, user: dict = Depends(auth.get_current_user)):
         first_frame = {"session_id": session_id, "user_message_id": user_message_id}
         if uploaded_files:
             first_frame["uploaded_names"] = [f.get("name") for f in uploaded_files]
-        yield _sse("session", first_frame)
 
         process_parts: list[str] = []   # 思考过程(前置规划 + 工具返回), 折叠展示
         answer_parts: list[str] = []    # 最终回答正文
         itinerary_id = None             # 本轮产出的行程卡片ID(若有)
         clarify_payload = None          # 本轮发起的追问卡片(若有): 等待用户回答
+        # 当前登录用户 id 透传给 execute_stream: 它在看门狗线程内写 current_user_id,
+        # 供 remember_preference 等工具读取(此处 set 不会传到后台线程, 见 stream_guard)
         try:
+            yield _sse("session", first_frame)
             try:
                 # 看门狗: 任何工具/模型调用挂起都不会让 SSE 无限卡住。
                 # 空闲期产出注释心跳保活; 超过总时限抛 TimeoutError 走下面统一的中断收尾,
                 # 前端据此结束 loading 并给出"重新发送"入口
                 stream_factory = lambda: service.execute_stream(
-                    query, history, file_context=file_context, forced_intent=forced_intent
+                    query, history, file_context=file_context, forced_intent=forced_intent,
+                    user_context=prefs_text or None, user_id=user["id"]
                 )
                 for kind, text in iter_with_watchdog(stream_factory):
                     if kind == HEARTBEAT_TAG:
@@ -870,6 +884,104 @@ def share_itinerary_routes(token: str):
     return plan_itinerary_routes(item)
 
 
+@app.get("/itineraries/{itinerary_id}/budget")
+def get_itinerary_budget(
+    itinerary_id: int,
+    people: int = Query(1),
+    level: str = Query("comfort"),
+    user: dict = Depends(auth.get_current_user),
+):
+    """行程预算单(仅限本人): 按人数与住宿档位估算门票/餐饮/住宿/市内交通, 纯计算不调外部接口"""
+    item = _owned_itinerary(itinerary_id, user)
+    try:
+        return build_budget(item, people=people, level=level)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/share/itinerary/{token}/budget")
+def share_itinerary_budget(
+    token: str,
+    people: int = Query(1),
+    level: str = Query("comfort"),
+):
+    """分享页行程预算单(免登录, 凭分享令牌访问)"""
+    item = get_itinerary_by_token(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="行程不存在或分享已失效")
+    try:
+        return build_budget(item, people=people, level=level)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ============ 当季推荐 / 景点客观信息表 / 用户长期偏好 ============
+
+@app.get("/season")
+def get_season(
+    date: str | None = Query(None),
+    days: int = Query(30),
+    user: dict = Depends(auth.get_current_user),
+):
+    """当季推荐: 进行中与未来 N 天即将开始的花季/节庆/时令物产; date 缺省取今天"""
+    on = None
+    if date:
+        try:
+            on = datetime.strptime(date, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="date 格式应为 YYYY-MM-DD")
+    return season_guide.get_season(on=on, days=days)
+
+
+@app.get("/attractions")
+def get_attractions(q: str = Query(""), user: dict = Depends(auth.get_current_user)):
+    """结构化景点信息表(只读): 开放时间/门票/闭馆日/预约/电话, 带数据截至日期"""
+    meta = attractions.meta()
+    items = attractions.search_attractions(q, limit=50) if q.strip() else attractions.all_attractions()
+    return {"meta": meta, "total": len(items), "items": items}
+
+
+class PreferencesUpdateRequest(BaseModel):
+    # 只提交变化的键; 值为空串表示删除该项
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+def _preferences_payload(user_id: int) -> dict:
+    return {
+        "items": preferences.list_preferences(user_id),
+        "fields": [
+            {"key": k, "label": v[0], "hint": v[1]}
+            for k, v in preferences.PREF_FIELDS.items()
+        ],
+    }
+
+
+@app.get("/preferences")
+def get_user_preferences(user: dict = Depends(auth.get_current_user)):
+    """我的偏好: 已保存的长期偏好 + 可填写的字段说明"""
+    return _preferences_payload(user["id"])
+
+
+@app.put("/preferences")
+def update_user_preferences(
+    req: PreferencesUpdateRequest,
+    user: dict = Depends(auth.get_current_user),
+):
+    """合并保存长期偏好(值传空串即删除该项); 保存后对后续对话生效"""
+    try:
+        preferences.set_preferences(user["id"], req.values)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _preferences_payload(user["id"])
+
+
+@app.delete("/preferences")
+def clear_user_preferences(user: dict = Depends(auth.get_current_user)):
+    """一键清空我的全部长期偏好"""
+    count = preferences.clear_preferences(user["id"])
+    return {"cleared": count, **_preferences_payload(user["id"])}
+
+
 @app.get("/share/itinerary/{token}/map.png")
 def share_itinerary_map_png(token: str, day: int | None = None):
     """分享页静态路线图(免登录)"""
@@ -1061,12 +1173,13 @@ def admin_set_admin(
 
 @app.delete("/admin/users/{user_id}")
 def admin_delete_user(user_id: int, user: dict = Depends(auth.require_admin)):
-    """删除用户, 同时清理其全部会话与消息"""
+    """删除用户, 同时清理其全部会话、消息与长期偏好"""
     if user_id == user["id"]:
         raise HTTPException(status_code=400, detail="不能删除当前登录的账号")
     if not auth.delete_user(user_id):
         raise HTTPException(status_code=404, detail="用户不存在")
     delete_user_sessions(user_id)
+    preferences.clear_preferences(user_id)
     return {"deleted": user_id}
 
 
@@ -1179,6 +1292,92 @@ def admin_feedback_candidates(days: int = 30, user: dict = Depends(auth.require_
             "comment": row["comment"],
         })
     return {"days": days, "total": len(items), "items": items}
+
+
+# ============ 资料补充任务 (仅管理员): 反馈与缺口 -> 可领取/可完成的待补资料清单 ============
+
+class KbTaskNoteRequest(BaseModel):
+    note: str = ""
+
+
+class KbTaskAssignRequest(BaseModel):
+    assignee: str = ""
+
+
+@app.get("/admin/kb-tasks")
+def admin_kb_tasks(
+    status: str | None = Query(None),
+    q: str = Query(""),
+    user: dict = Depends(auth.require_admin),
+):
+    """资料任务列表与状态统计; status 可筛 open/claimed/done/dropped, q 按标题/提问/主题过滤"""
+    status_val = status if status in kb_tasks.STATUS_LABELS else None
+    tasks = kb_tasks.list_tasks(status=status_val, keyword=q)
+    return {"tasks": tasks, "summary": kb_tasks.summary()}
+
+
+@app.post("/admin/kb-tasks/generate")
+def admin_kb_tasks_generate(days: int = Query(30), user: dict = Depends(auth.require_admin)):
+    """从近 N 天的资料缺口聚类与用户点踩聚类生成/更新任务; 幂等, 不重复建同问题任务"""
+    days = max(1, min(days, 180))
+    result = kb_tasks.generate_tasks(days=days)
+    return {**result, "tasks": kb_tasks.list_tasks(), "summary": kb_tasks.summary()}
+
+
+@app.post("/admin/kb-tasks/{task_id}/claim")
+def admin_kb_task_claim(
+    task_id: int,
+    req: KbTaskAssignRequest | None = None,
+    user: dict = Depends(auth.require_admin),
+):
+    """领取任务 -> 进行中; 已完成/已忽略的任务不允许领取"""
+    assignee = (req.assignee if req else "") or user.get("username", "管理员")
+    try:
+        task = kb_tasks.claim_task(task_id, assignee=assignee)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"task": task, "summary": kb_tasks.summary()}
+
+
+@app.post("/admin/kb-tasks/{task_id}/complete")
+def admin_kb_task_complete(
+    task_id: int,
+    req: KbTaskNoteRequest | None = None,
+    user: dict = Depends(auth.require_admin),
+):
+    """标记完成, 可填备注(补了哪个文档/改了哪条数据)"""
+    task = kb_tasks.complete_task(task_id, note=(req.note if req else ""))
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"task": task, "summary": kb_tasks.summary()}
+
+
+@app.post("/admin/kb-tasks/{task_id}/reopen")
+def admin_kb_task_reopen(task_id: int, user: dict = Depends(auth.require_admin)):
+    """重新打开任务 -> 待处理"""
+    task = kb_tasks.reopen_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"task": task, "summary": kb_tasks.summary()}
+
+
+@app.post("/admin/kb-tasks/{task_id}/drop")
+def admin_kb_task_drop(task_id: int, user: dict = Depends(auth.require_admin)):
+    """忽略任务(不成立或无需补资料)"""
+    task = kb_tasks.drop_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"task": task, "summary": kb_tasks.summary()}
+
+
+@app.delete("/admin/kb-tasks/{task_id}")
+def admin_kb_task_delete(task_id: int, user: dict = Depends(auth.require_admin)):
+    """删除任务"""
+    if not kb_tasks.delete_task(task_id):
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"deleted": task_id, "summary": kb_tasks.summary()}
 
 
 # ============ 配置在线管理 (仅管理员) ============

@@ -1,6 +1,8 @@
 <template>
   <div class="page">
-    <!-- 左侧：紫荆粉白 + 真实柳江河道。登录前先让人看见产品长什么样 -->
+    <ThemeToggle class="theme-corner" />
+
+    <!-- 左侧：自然色基调 + 真实柳江河道。登录前先让人看见产品长什么样 -->
     <aside class="showcase">
       <!-- 柳江城区段真实河道（OSM 水系投影，含"壶城"大回弯）。
            宽粉带是江面，细线是岸线，沿线一朵花瓣随水流移动 -->
@@ -106,7 +108,7 @@
             <span>还想加个宵夜…</span>
             <i aria-hidden="true">
               <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
-                <path d="M6 9.6V2.6M3.1 5.5 6 2.6l2.9 2.9" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M6 9.6V2.6M3.1 5.5 6 2.6l2.9 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </i>
           </p>
@@ -232,6 +234,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '../store/auth'
+import ThemeToggle from '../components/ThemeToggle.vue'
 import { authApi } from '../api'
 
 const router = useRouter()
@@ -306,9 +309,18 @@ async function submit() {
    - 层次靠字重、留白、发丝线；动效只在装饰层和入场
    ========================================================== */
 .page {
+  position: relative;
   display: flex;
   min-height: 100vh;
   background: var(--bg);
+}
+
+/* 右上角主题切换：两个主题下都放在表单区上方，不压左栏插画 */
+.theme-corner {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 6;
 }
 
 /* ================= 左：自然色展示区 ================= */
@@ -320,7 +332,7 @@ async function submit() {
   flex-direction: column;
   padding: 40px clamp(40px, 4vw, 64px) 0;
   /* 蓝天在顶，碧水在下：一整块自然色底 */
-  background: linear-gradient(180deg, var(--sky) 0%, #e2f0f1 40%, #dceeeb 70%, #e2f1e8 100%);
+  background: linear-gradient(180deg, var(--wash-1) 0%, var(--wash-2) 40%, var(--wash-3) 70%, var(--wash-4) 100%);
   border-right: 1px solid var(--line);
   overflow: hidden;
 }
@@ -350,7 +362,7 @@ async function submit() {
 
 /* 江面：碧水青宽带，清透不抢字 */
 .river-bed {
-  stroke: #c3e0e4;
+  stroke: var(--river-bed);
   stroke-width: 16;
   opacity: 0.9;
 }
@@ -373,7 +385,7 @@ async function submit() {
 
 /* 水纹：短虚线段缓慢流动，比江面略深一档的碧水 */
 .river-flow {
-  stroke: #6fa9b4;
+  stroke: var(--river-flow);
   stroke-width: 1.6;
   opacity: 0.6;
   stroke-dasharray: 0.012 0.034;
@@ -567,7 +579,7 @@ async function submit() {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: var(--ink);
+  background: var(--mark-bg);
   box-shadow: 0 4px 12px rgba(24, 52, 58, 0.14);
 }
 
@@ -591,7 +603,7 @@ async function submit() {
   position: relative;
   font-style: normal;
   color: var(--accent-deep);
-  background: linear-gradient(transparent 64%, #f4c8d7 64%, #f4c8d7 94%, transparent 94%);
+  background: linear-gradient(transparent 64%, var(--flower-hi) 64%, var(--flower-hi) 94%, transparent 94%);
   padding: 0 0.03em;
 }
 
@@ -799,7 +811,8 @@ async function submit() {
   height: 24px;
   flex-shrink: 0;
   border-radius: 5px;
-  background: var(--ink);
+  background: var(--solid);
+  color: var(--solid-fg);
 }
 
 /* ================= 右：表单 ================= */
@@ -858,7 +871,7 @@ async function submit() {
   padding: 3px;
   margin-bottom: var(--s-5);
   border-radius: var(--r-2);
-  background: #dfeef0;
+  background: var(--seg-bg);
 }
 
 .seg button {
@@ -937,8 +950,8 @@ form {
   place-items: center;
   font-size: var(--fs-base);
   font-weight: 500;
-  color: #fff;
-  background: var(--ink);
+  color: var(--solid-fg);
+  background: var(--solid);
   border-radius: var(--r-2);
   transition:
     background var(--dur-1) ease,
@@ -947,8 +960,8 @@ form {
 }
 
 .primary:hover:not(:disabled) {
-  background: #26383e;
-  box-shadow: 0 8px 20px rgba(29, 44, 49, 0.18);
+  background: var(--solid-hover);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
 }
 
 .primary:active:not(:disabled) {
@@ -963,8 +976,8 @@ form {
 .spin {
   width: 16px;
   height: 16px;
-  border: 1.5px solid rgba(255, 255, 255, 0.35);
-  border-top-color: #fff;
+  border: 1.5px solid var(--spinner-track);
+  border-top-color: var(--solid-fg);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }

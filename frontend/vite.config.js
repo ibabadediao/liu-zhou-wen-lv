@@ -39,6 +39,12 @@ export default defineConfig({
       '/share': { target: BACKEND, bypass: htmlBypass },
       // 回答反馈(POST /messages/{id}/feedback)
       '/messages': BACKEND,
+      // 当季推荐(GET /season)
+      '/season': BACKEND,
+      // 结构化景点信息表(GET /attractions)
+      '/attractions': BACKEND,
+      // 我的偏好(GET/PUT/DELETE /preferences)
+      '/preferences': BACKEND,
     },
   },
 })
